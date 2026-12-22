@@ -22,7 +22,7 @@ const options = (items, selected, empty) =>
 const field = (label, name, value = "", attrs = "") =>
   `<label>${label}<input name="${name}" value="${esc(value)}" ${attrs}></label>`;
 const table = (head, rows, empty) => rows.length
-  ? `<div class="card scroll"><table><tr>${head}</tr>${rows.join("")}</table></div>`
+  ? `<div class="card table scroll"><table><tr>${head}</tr>${rows.join("")}</table></div>`
   : `<div class="card muted">${empty}</div>`;
 
 function errorText(error) {
@@ -81,19 +81,117 @@ function authScreen(register) {
 }
 
 const pages = {
-  kassa: ["Касса", kassaPage], stock: ["Остатки", stockPage], docs: ["Документы", docsPage], debts: ["Долги", debtsPage],
-  products: ["Товары", productsPage],
-  partners: ["Контрагенты", partnersPage], warehouses: ["Склады", warehousesPage], report: ["Прибыль", reportPage],
-  staff: ["Сотрудники", staffPage],
+  home: ["Главная", homePage], kassa: ["Касса", kassaPage], products: ["Товары", productsPage],
+  docs: ["Документы", docsPage], debts: ["Долги", debtsPage], report: ["Отчёты", reportPage],
+  staff: ["Сотрудники", staffPage], partners: ["Контрагенты", partnersPage], warehouses: ["Склады", warehousesPage],
 };
+
+// Шапка раздела: заголовок и кнопки действий.
+const header = (title, actions = "") => `<div class="head"><h1>${title}</h1><div class="actions">${actions}</div></div>`;
+// Кнопки-фильтры; value выбранной передаётся в draw.
+function chips(box, items, draw, selected = items[0][0]) {
+  box.innerHTML = items.map(([value, label]) =>
+    `<button type="button" class="chip${value === selected ? " on" : ""}" data-chip="${esc(value)}">${esc(label)}</button>`).join("");
+  box.querySelectorAll("[data-chip]").forEach((b) => (b.onclick = () => chips(box, items, draw, b.dataset.chip)));
+  draw(selected);
+}
+function modal(title, html) {
+  const dialog = document.createElement("dialog");
+  dialog.innerHTML = `<h2>${title}</h2>${html}`;
+  dialog.addEventListener("close", () => dialog.remove());
+  document.body.append(dialog);
+  dialog.querySelectorAll("[data-close]").forEach((b) => (b.onclick = () => dialog.close()));
+  dialog.showModal();
+  return dialog;
+}
+
+// Выручка и себестоимость продаж с даты from: движения по чекам, продажам и возвратам.
+const salesSince = (from) => list("stock_moves", {
+  filter: pb.filter("(kind = 'sale' || kind = 'return') && document.date >= {:from}", { from: from + " 00:00:00" }),
+  expand: "document",
+});
+const shiftDay = (days) => {
+  const d = new Date(today() + "T00:00:00Z");
+  d.setUTCDate(d.getUTCDate() + days);
+  return d.toISOString().slice(0, 10);
+};
+function byProduct(moves) {
+  const sum = new Map();
+  for (const m of moves) {
+    const row = sum.get(m.product) || { qty: 0, revenue: 0, cost: 0 };
+    row.qty -= m.qty; row.revenue -= m.qty * m.price; row.cost -= m.qty * m.cost;
+    sum.set(m.product, row);
+  }
+  return [...sum].sort((a, b) => (b[1].revenue - b[1].cost) - (a[1].revenue - a[1].cost));
+}
+// Долг по каждому контрагенту: всего брали, оплачено, остаток.
+async function debtTotals() {
+  const [docs, payments] = await Promise.all([
+    list("documents", { filter: "status = 'posted' && debt != 0" }), list("payments"),
+  ]);
+  const result = new Map();
+  const row = (id) => result.get(id) || result.set(id, { taken: 0, paid: 0, left: 0 }).get(id);
+  docs.forEach((d) => { const r = row(d.counterparty); r.taken = cents(r.taken + d.debt); });
+  payments.forEach((p) => { const r = row(p.counterparty); r.paid = cents(r.paid + p.amount); });
+  result.forEach((r) => (r.left = cents(r.taken - r.paid)));
+  return result;
+}
+const docTitle = (d) => `${d.type === "sale" && d.shift ? "Чек" : TYPES[d.type]} № ${d.number}`;
+let preload = null; // товар, который надо сразу добавить в новый приход
+
+async function homePage(main) {
+  const [moves, products, stock, partners, debts, recent] = await Promise.all([
+    salesSince(shiftDay(-13)), list("products", { sort: "name" }), list("stock"), list("counterparties"), debtTotals(),
+    pb.collection("documents").getList(1, 5, { filter: "status = 'posted'", sort: "-created" }),
+  ]);
+  const days = Array.from({ length: 14 }, (_, i) => shiftDay(i - 13));
+  const of = (date) => moves.filter((m) => m.expand?.document?.date.startsWith(date));
+  const revenue = (list_) => cents(list_.reduce((a, m) => a - m.qty * m.price, 0));
+  const perDay = days.map((d) => revenue(of(d)));
+  const todayMoves = of(today());
+  const profit = cents(todayMoves.reduce((a, m) => a - m.qty * (m.price - m.cost), 0));
+  const checks = new Set(todayMoves.filter((m) => m.kind === "sale").map((m) => m.document)).size;
+  const owed = (kind) => partners.filter((c) => c.kind === kind)
+    .reduce((a, c) => a + Math.max(0, debts.get(c.id)?.left || 0), 0);
+  const names = new Map(products.map((p) => [p.id, p]));
+  const low = products.filter((p) => !p.archived && p.min_stock).map((p) => ({
+    ...p, qty: stock.filter((r) => r.product === p.id).reduce((a, r) => a + r.qty, 0),
+  })).filter((p) => p.qty < p.min_stock);
+  const top = byProduct(moves).slice(0, 5).map(([id, r]) => ({ name: names.get(id)?.name, sum: r.revenue - r.cost }));
+  const best = Math.max(1, ...top.map((t) => t.sum));
+  const max = Math.max(1, ...perDay);
+  const stat = (label, value, note, cls = "") =>
+    `<div class="card"><span class="muted">${label}</span><big class="${cls}">${money(value)} с</big><span class="muted">${note}</span></div>`;
+
+  main.innerHTML = `${header("Главная", '<a class="button" href="#kassa">Открыть кассу</a><a class="button" href="#docs/new-receipt">+ Приход</a>')}
+    <div class="stats">${stat("Выручка сегодня", perDay[13], `чеков и продаж: ${checks}`)}
+      ${stat("Прибыль сегодня", profit, "с учётом себестоимости", "good")}
+      ${stat("Нам должны", owed("customer"), "покупатели")}${stat("Мы должны", owed("supplier"), "поставщики", "low")}</div>
+    <div class="two">
+      <section class="card"><h2>Выручка за 14 дней</h2><div class="bars">${perDay.map((v, i) =>
+        `<i style="height:${Math.max(0, v) / max * 100}%" title="${day(days[i])}: ${money(v)}"></i>`).join("")}</div>
+        <div class="line axis muted"><span>${day(days[0])}</span><span>сегодня</span></div></section>
+      <section class="card"><h2>Заканчивается</h2>${low.slice(0, 8).map((p) =>
+        `<div class="line"><span>${esc(p.name)}</span><b class="low">${num(p.qty)} ${esc(p.unit)}</b></div>`).join("")
+        || '<p class="muted">Всего хватает. Порог задаётся в карточке товара.</p>'}</section>
+      <section class="card"><h2>Лидеры по прибыли за 14 дней</h2>${top.map((t) =>
+        `<div class="line" style="display:block"><div class="line" style="border:0;padding:0"><span>${esc(t.name)}</span><b>${money(t.sum)}</b></div>
+        <div class="meter" style="width:${Math.max(0, t.sum) / best * 100}%"></div></div>`).join("") || '<p class="muted">Продаж пока нет.</p>'}</section>
+      <section class="card"><h2>Последние операции</h2>${recent.items.map((d) =>
+        `<div class="line"><a href="#docs/${d.id}">${docTitle(d)}<br><span class="muted">${new Date(d.created).toLocaleString("ru-RU")}</span></a>
+        <b>${money(d.total)}</b></div>`).join("") || '<p class="muted">Начните с товаров и прихода.</p>'}</section>
+    </div>`;
+}
 
 async function render() {
   if (!pb.authStore.isValid) return authScreen(false);
   const [name, id] = location.hash.slice(1).split("/");
-  const page = pages[name] ? name : name === "password" ? "" : "kassa";
-  root.innerHTML = `<nav><b>Zakup Склад</b>${Object.entries(pages)
-    .map(([key, [title]]) => `<a href="#${key}"${key === page ? ' class="on"' : ""}>${title}</a>`).join("")}
-    <span class="space"></span><a href="#password"${name === "password" ? ' class="on"' : ""}>Пароль</a><a href="#" id="exit">Выйти</a></nav><main><div class="muted">Загрузка…</div></main>`;
+  const page = pages[name] ? name : name === "password" ? "" : "home";
+  document.querySelectorAll("dialog").forEach((d) => d.close());
+  const link = (key, title) => `<a href="#${key}"${key === name || key === page ? ' class="on"' : ""}>${title}</a>`;
+  const menu = Object.entries(pages).map(([key, [title]]) => (key === "partners" ? "<hr>" : "") + link(key, title)).join("");
+  root.innerHTML = `<div class="shell"><nav><b>Zakup Склад</b>${menu}${link("password", "Пароль")}<a href="#" id="exit">Выйти</a></nav>
+    <main><div class="muted">Загрузка…</div></main></div>`;
   root.querySelector("#exit").onclick = (e) => { e.preventDefault(); pb.authStore.clear(); cart = []; location.hash = ""; render(); };
   const main = root.querySelector("main");
   try {
@@ -125,7 +223,7 @@ async function kassaPage(main) {
     list("counterparties", { sort: "name", filter: "kind = 'customer'" }),
     pb.collection("shifts").getList(1, 10, { filter: "status = 'closed'", sort: "-created", expand: "cashier,warehouse" }),
   ]);
-  const history = shifts.items.length ? `<h1>Закрытые смены</h1>${table(
+  const history = shifts.items.length ? `<h2>Закрытые смены</h2>${table(
     `<th>Закрыта</th><th>Кассир</th><th>Склад</th><th class="n">Должно быть</th><th class="n">В кассе</th><th class="n">Разница</th>`,
     shifts.items.map((s) => {
       const diff = cents(s.closing_cash - s.expected_cash);
@@ -135,7 +233,7 @@ async function kassaPage(main) {
     }), "")}` : "";
 
   if (!state.shift) {
-    main.innerHTML = `<h1>Касса</h1><form class="card"><div class="row">
+    main.innerHTML = `${header("Касса")}<form class="card"><div class="row">
       <label>Склад (магазин)<select name="warehouse" required>${options(warehouses)}</select></label>
       ${field("Наличные в кассе сейчас", "opening_cash", "0", 'type="number" min="0" step="0.01" required')}</div>
       <div class="error"></div><button>Открыть смену</button></form>${history}`;
@@ -148,27 +246,37 @@ async function kassaPage(main) {
   }
 
   const t = state.totals;
-  const checks = await list("documents", { filter: pb.filter("shift = {:id}", { id: state.shift.id }), sort: "-created" });
+  const warehouse = state.shift.warehouse;
+  const [checks, stock] = await Promise.all([
+    list("documents", { filter: pb.filter("shift = {:id}", { id: state.shift.id }), sort: "-created" }),
+    list("stock", { filter: pb.filter("warehouse = {:id}", { id: warehouse }) }),
+  ]);
   const byId = new Map(products.map((p) => [p.id, p]));
+  const left = new Map(stock.map((r) => [r.product, r.qty]));
+  const goods = products.filter((p) => !p.archived);
   cart = cart.filter((l) => byId.has(l.product));
   let uid = newUid();
+  let category = "";
 
-  main.innerHTML = `<h1>Касса · ${esc(warehouses.find((w) => w.id === state.shift.warehouse)?.name)}</h1>
-    <form class="card" id="sale">
-      <label>Штрихкод или название<input id="add" list="goods" autocomplete="off" autofocus></label>
-      <datalist id="goods">${products.filter((p) => !p.archived).map((p) => `<option value="${esc(p.name)}">${money(p.sale_price)} сом</option>`).join("")}</datalist>
-      <div class="scroll" id="cart"></div>
-      <p class="total">Итого: <span id="total"></span> сом</p>
-      <div class="row">${field("Картой / QR", "pay_card", "", 'type="number" min="0" step="0.01"')}
-        ${field("Получено наличными", "received", "", 'type="number" min="0" step="0.01" placeholder="без сдачи"')}</div>
-      <div class="row">${field("В долг", "debt", "", 'type="number" min="0" step="0.01"')}
-        <label>Покупатель<select name="counterparty">${options(customers, "", "—")}</select></label>
-        <button type="button" class="alt" id="newcustomer">+ Покупатель</button></div>
-      <p id="change"></p><div class="error"></div>
-      <div class="row"><button>Пробить чек</button><button type="button" class="alt" id="allcard">Всё картой / QR</button>
-        <button type="button" class="alt" id="alldebt">Всё в долг</button>
-        <button type="button" class="alt" id="clear">Очистить</button></div>
-    </form>
+  main.innerHTML = `${header("Касса · " + esc(warehouses.find((w) => w.id === warehouse)?.name),
+      '<button type="button" class="alt" id="clear">Очистить чек</button><button type="button" class="alt" id="toclose">Закрыть смену</button>')}
+    <div class="kassa">
+      <section>
+        <div class="chips" id="chips"></div>
+        <label>Поиск или штрихкод<input id="add" autocomplete="off" autofocus></label>
+        <div class="tiles" id="tiles"></div>
+      </section>
+      <form class="card" id="sale">
+        <h2>Чек</h2>
+        <div id="cart"></div>
+        <p class="total"><span>Итого</span><span id="total"></span></p>
+        ${field("Получено наличными", "received", "", 'type="number" min="0" step="0.01" placeholder="без сдачи"')}
+        ${field("Часть суммы картой / QR", "pay_card", "", 'type="number" min="0" step="0.01"')}
+        <p id="change"></p><div class="error"></div>
+        <button class="wide" value="cash">Наличными</button>
+        <div class="pay"><button class="alt" value="card">Картой / QR</button><button type="button" class="bad" id="debt">В долг</button></div>
+      </form>
+    </div>
     <div class="card">Чеков: <b>${t.count}</b> · наличными ${money(t.sale_cash)} · картой ${money(t.sale_card)}
       · возвраты ${money(t.return_cash + t.return_card)} · в долг ${money(t.sale_debt)}
       · долги вернули наличными ${money(t.debt_in)} · выдано поставщикам ${money(t.paid_out)} · <b>в кассе должно быть ${money(t.expected_cash)} сом</b></div>
@@ -182,40 +290,54 @@ async function kassaPage(main) {
   const add = main.querySelector("#add");
   const price = (l) => byId.get(l.product).sale_price;
   const total = () => cents(cart.reduce((sum, l) => sum + cents(l.qty * price(l)), 0));
+  const error = (text) => (form.querySelector(".error").textContent = text);
   const sums = () => {
-    main.querySelector("#total").textContent = money(total());
+    main.querySelector("#total").textContent = money(total()) + " с";
     const received = form.elements.received.value;
-    const change = cents(Number(received) - (total() - Number(form.elements.pay_card.value) - Number(form.elements.debt.value)));
+    const change = cents(Number(received) - (total() - Number(form.elements.pay_card.value)));
     main.querySelector("#change").innerHTML = received === "" ? "" : change < 0
       ? `<span class="low">Не хватает ${money(-change)} сом</span>` : `<b>Сдача: ${money(change)} сом</b>`;
   };
   const draw = () => {
-    main.querySelector("#cart").innerHTML = cart.length ? `<table><tr><th>Товар</th><th class="n">Цена</th>
-      <th class="n">Кол-во</th><th class="n">Сумма</th><th></th></tr>${cart.map((l, i) => `<tr>
-      <td>${esc(byId.get(l.product).name)}</td><td class="n">${money(price(l))}</td>
-      <td class="n"><input type="number" min="0.001" step="0.001" value="${l.qty}" data-i="${i}" required></td>
-      <td class="n" data-sum="${i}">${money(l.qty * price(l))}</td>
-      <td><button type="button" class="bad" data-remove="${i}">×</button></td></tr>`).join("")}</table>`
-      : '<p class="muted">Отсканируйте товар.</p>';
+    main.querySelector("#cart").innerHTML = cart.map((l, i) => `<div class="cartline">
+      <div>${esc(byId.get(l.product).name)}<br><span class="muted">${money(price(l))} за ${esc(byId.get(l.product).unit || "шт")}</span></div>
+      <input type="number" aria-label="Количество" min="0.001" step="0.001" value="${l.qty}" data-i="${i}" required>
+      <b data-sum="${i}">${money(l.qty * price(l))}</b>
+      <button type="button" class="bad" aria-label="Убрать" data-remove="${i}">×</button></div>`).join("")
+      || '<p class="muted">Нажмите на товар или отсканируйте штрихкод.</p>';
     sums();
   };
-  const addProduct = () => {
-    if (!add.value.trim()) return true;
-    const p = findProduct(products, add.value);
-    if (!p) return false;
+  const put = (p) => {
     const line = cart.find((l) => l.product === p.id);
     if (line) line.qty = Math.round((line.qty + 1) * 1000) / 1000;
     else cart.push({ product: p.id, qty: 1 });
-    add.value = "";
-    main.querySelector("#sale .error").textContent = "";
+    error("");
     draw();
-    return true;
   };
-  add.addEventListener("change", addProduct);
+  const tiles = () => {
+    const q = add.value.trim().toLowerCase();
+    const found = goods.filter((p) => (!category || p.category === category)
+      && `${p.name} ${p.sku} ${p.barcode}`.toLowerCase().includes(q));
+    main.querySelector("#tiles").innerHTML = found.slice(0, 60).map((p) => `<button type="button" data-p="${p.id}">
+      <span>${esc(p.name)}</span><span><span><b>${money(p.sale_price)} с</b><span class="muted">${num(left.get(p.id))} ${esc(p.unit)}</span></span></span></button>`).join("")
+      + (found.length > 60 ? `<p class="muted">Ещё ${found.length - 60}. Уточните поиск.</p>` : "")
+      || '<p class="muted">Ничего не найдено.</p>';
+  };
+  main.querySelector("#tiles").onclick = (e) => {
+    const button = e.target.closest("[data-p]");
+    if (button) put(byId.get(button.dataset.p));
+  };
+  add.addEventListener("input", tiles);
+  // Сканер штрихкодов вводит код и нажимает Enter.
   add.addEventListener("keydown", (e) => {
     if (e.key !== "Enter") return;
     e.preventDefault();
-    if (!addProduct()) main.querySelector("#sale .error").textContent = "Товар не найден.";
+    if (!add.value.trim()) return;
+    const p = findProduct(goods, add.value);
+    if (!p) return error("Товар не найден.");
+    add.value = "";
+    tiles();
+    put(p);
   });
   form.addEventListener("input", (e) => {
     const i = e.target.dataset.i;
@@ -230,38 +352,53 @@ async function kassaPage(main) {
     cart.splice(Number(e.target.dataset.remove), 1);
     draw();
   });
-  main.querySelector("#clear").onclick = () => { cart = []; form.reset(); draw(); };
-  main.querySelector("#allcard").onclick = () => {
-    form.elements.pay_card.value = total();
-    form.elements.debt.value = form.elements.received.value = "";
-    sums();
-  };
-  main.querySelector("#alldebt").onclick = () => {
-    form.elements.debt.value = total();
-    form.elements.pay_card.value = form.elements.received.value = "";
-    sums();
-  };
-  main.querySelector("#newcustomer").onclick = () => {
-    const name = prompt("Имя покупателя")?.trim();
-    if (!name) return;
-    const phone = prompt("Телефон (можно пропустить)")?.trim() || "";
-    run(form, async () => {
-      const created = await pb.collection("counterparties")
-        .create({ name, phone, kind: "customer", org: pb.authStore.record.org });
-      form.elements.counterparty.add(new Option(created.name, created.id, true, true));
-    });
-  };
-  onSubmit(form, async (v) => {
-    const { id } = await pb.send("/api/sklad/checks", { method: "POST", body: { ...v, uid, date: today(), lines: cart } });
+  const sell = async (body) => {
+    const { id } = await pb.send("/api/sklad/checks", { method: "POST", body: { ...body, uid, date: today(), lines: cart } });
     cart = [];
     location.hash = `docs/${id}`;
+  };
+  form.addEventListener("submit", (event) => {
+    event.preventDefault();
+    const v = Object.fromEntries(new FormData(form));
+    if (event.submitter?.value === "card") { v.pay_card = total(); v.received = ""; }
+    run(form, () => sell(v));
   });
+  main.querySelector("#debt").onclick = () => {
+    if (!cart.length) return error("Сначала добавьте товар в чек.");
+    const dialog = modal("Продажа в долг", `<p class="total"><span>Чек</span><span>${money(total())} с</span></p><form>
+      <label>Покупатель<select name="counterparty">${options(customers, "", "Новый покупатель")}</select></label>
+      <div class="row">${field("Имя нового", "name")}${field("Телефон", "phone", "", 'type="tel"')}</div>
+      ${field("Сейчас заплатил наличными", "paid", "", 'type="number" min="0" step="0.01" placeholder="0"')}
+      <div class="error"></div><div class="actions"><button>Записать в долг</button>
+      <button type="button" class="alt" data-close>Отмена</button></div></form>`);
+    onSubmit(dialog.querySelector("form"), async (v) => {
+      const paid = Number(v.paid);
+      if (paid >= total()) throw new Error("Оплачено всё, долга нет.");
+      let counterparty = v.counterparty;
+      if (!counterparty) {
+        if (!v.name.trim()) throw new Error("Выберите покупателя или введите имя нового.");
+        const created = await pb.collection("counterparties").create(
+          { name: v.name.trim(), phone: v.phone, kind: "customer", org: pb.authStore.record.org });
+        customers.push(created);
+        // Если чек не пройдёт, повторная попытка не создаст второго покупателя.
+        dialog.querySelector("select").add(new Option(created.name, created.id, true, true));
+        counterparty = created.id;
+      }
+      await sell({ counterparty, debt: cents(total() - paid) });
+      dialog.close();
+    });
+  };
+  main.querySelector("#clear").onclick = () => { cart = []; form.reset(); error(""); draw(); };
+  main.querySelector("#toclose").onclick = () => main.querySelector("#close").scrollIntoView({ behavior: "smooth" });
   onSubmit(main.querySelector("#close"), async (v) => {
     if (!confirm("Закрыть смену?")) return;
     await pb.send("/api/sklad/shift/close", { method: "POST", body: v });
     await kassaPage(main);
   });
   main.querySelectorAll("tr[data-id]").forEach((tr) => (tr.onclick = () => (location.hash = `docs/${tr.dataset.id}`)));
+  const categories = [...new Set(goods.map((p) => p.category).filter(Boolean))];
+  chips(main.querySelector("#chips"), [["", "Все"], ...categories.map((c) => [c, c])],
+    (value) => { category = value; tiles(); });
   draw();
 }
 
@@ -294,8 +431,8 @@ async function checkView(main, doc, lines, products) {
       </table>
       <p>Товарный чек, не фискальный.</p>
     </div>
-    <div class="row noprint"><button id="print">Печать</button><button class="alt" id="next">К кассе</button></div>
-    ${left.length ? `<form class="card noprint"><h1>Возврат</h1>
+    <div class="row noprint"><button id="print">Печать</button><button class="alt" id="next">Новый чек</button></div>
+    ${left.length ? `<form class="card noprint"><h2>Возврат</h2>
       ${left.map((l) => `<label>${esc(names.get(l.product))} (можно ${num(l.left)})
         <input type="number" min="0" max="${l.left}" step="0.001" data-product="${l.product}" placeholder="0"></label>`).join("")}
       <label>Вернуть деньги<select name="method">${doc.debt > 0 ? '<option value="debt">Списать из долга</option>' : ""}<option value="cash">Наличными</option><option value="card">На карту / QR</option></select></label>
@@ -318,27 +455,25 @@ async function checkView(main, doc, lines, products) {
 
 // Долги: положительный остаток — должны (покупатель нам, мы поставщику), отрицательный — переплата.
 async function debtsPage(main) {
-  const [partners, docs, payments] = await Promise.all([
-    list("counterparties", { sort: "name" }),
-    list("documents", { filter: "status = 'posted' && debt != 0" }), list("payments"),
-  ]);
-  const balances = new Map();
-  const add = (id, value) => balances.set(id, cents((balances.get(id) || 0) + value));
-  docs.forEach((d) => add(d.counterparty, d.debt));
-  payments.forEach((p) => add(p.counterparty, -p.amount));
-  const block = (kind, title) => {
-    const rows = partners.filter((c) => c.kind === kind && balances.has(c.id))
-      .sort((a, b) => balances.get(b.id) - balances.get(a.id));
-    const sum = rows.reduce((s, c) => s + Math.max(0, balances.get(c.id)), 0);
-    return `<h1>${title}: ${money(sum)} сом</h1>${table(`<th>Кто</th><th>Телефон</th><th class="n">Долг</th>`, rows.map((c) => {
-      const value = balances.get(c.id);
-      return `<tr data-id="${c.id}"><td>${esc(c.name)}</td><td>${esc(c.phone)}</td>
-        <td class="n${value > 0 ? " low" : " muted"}">${value < 0 ? "переплата " + money(-value) : money(value)}</td></tr>`;
-    }), "Долгов нет.")}`;
-  };
-  main.innerHTML = block("customer", "Нам должны") + block("supplier", "Мы должны") +
-    `<p class="muted">Долг появляется, когда чек, продажу или приход оформляют «в долг».</p>`;
-  main.querySelectorAll("tr[data-id]").forEach((tr) => (tr.onclick = () => (location.hash = `debts/${tr.dataset.id}`)));
+  const [partners, debts] = await Promise.all([list("counterparties", { sort: "name" }), debtTotals()]);
+  const owed = (kind) => partners.filter((c) => c.kind === kind).reduce((a, c) => a + Math.max(0, debts.get(c.id)?.left || 0), 0);
+  main.innerHTML = `${header("Долги")}<div class="stats">
+      <div class="card"><span class="muted">Нам должны</span><big class="good">${money(owed("customer"))} с</big></div>
+      <div class="card"><span class="muted">Мы должны</span><big class="low">${money(owed("supplier"))} с</big></div></div>
+    <div class="chips" id="chips"></div><div id="out"></div>`;
+  chips(main.querySelector("#chips"), [["all", "Все"], ["customer", "Нам должны"], ["supplier", "Мы должны"]], (filter) => {
+    const rows = partners.filter((c) => debts.has(c.id) && (filter === "all" || c.kind === filter))
+      .sort((a, b) => debts.get(b.id).left - debts.get(a.id).left).map((c) => {
+        const d = debts.get(c.id);
+        return `<tr data-id="${c.id}"><td>${esc(c.name)}<br><span class="muted">${esc(c.phone)}</span></td><td>${KINDS[c.kind]}</td>
+          <td class="n">${money(d.taken)}</td><td class="n">${money(d.paid)}</td>
+          <td class="n ${d.left > 0 ? (c.kind === "supplier" ? "low" : "good") : "muted"}">${d.left < 0 ? "переплата " + money(-d.left) : money(d.left)}</td></tr>`;
+      });
+    main.querySelector("#out").innerHTML = table(
+      `<th>Кто</th><th>Вид</th><th class="n">Всего в долг</th><th class="n">Оплачено</th><th class="n">Остаток долга</th>`,
+      rows, "Долгов нет. Долг появляется, когда чек, продажу или приход оформляют «в долг».");
+    main.querySelectorAll("tr[data-id]").forEach((tr) => (tr.onclick = () => (location.hash = `debts/${tr.dataset.id}`)));
+  });
 }
 
 async function debtPage(main, id) {
@@ -364,7 +499,7 @@ async function debtPage(main, id) {
   }).reverse();
   const uid = newUid();
 
-  main.innerHTML = `<h1>${esc(who.name)}${who.phone ? " · " + esc(who.phone) : ""}</h1>
+  main.innerHTML = `${header(esc(who.name) + (who.phone ? " · " + esc(who.phone) : ""))}
     <div class="card"><p class="total">${value < 0 ? "Переплата " + money(-value) : (supplier ? "Мы должны " : "Должен нам ") + money(value)} сом</p></div>
     <form class="card"><div class="row">
       ${field("Сумма оплаты", "amount", value > 0 ? value : "", 'type="number" min="0.01" step="0.01" required')}
@@ -394,42 +529,13 @@ async function debtPage(main, id) {
   main.querySelector("#back").onclick = () => (location.hash = "debts");
 }
 
-async function stockPage(main) {
-  const [products, warehouses, stock] = await Promise.all([
-    list("products", { sort: "name" }), list("warehouses", { sort: "name" }), list("stock"),
-  ]);
-  main.innerHTML = `<h1>Остатки</h1>
-    <div class="row"><label>Склад<select id="wh">${options(warehouses, "", "Все склады")}</select></label>
-    <label>Поиск<input id="q" placeholder="Название, артикул, штрихкод"></label></div><div id="out"></div>`;
-  const draw = () => {
-    const wh = main.querySelector("#wh").value;
-    const q = main.querySelector("#q").value.trim().toLowerCase();
-    let sum = 0;
-    const rows = products.filter((p) => `${p.name} ${p.sku} ${p.barcode}`.toLowerCase().includes(q)).map((p) => {
-      const qty = stock.filter((s) => s.product === p.id && (!wh || s.warehouse === wh)).reduce((a, s) => a + s.qty, 0);
-      if (p.archived && !qty) return "";
-      sum += qty * p.cost;
-      // Минимальный остаток задан на все склады вместе.
-      const low = !wh && p.min_stock && qty < p.min_stock;
-      return `<tr><td>${esc(p.name)}</td><td class="n${low ? " low" : ""}">${num(qty)} ${esc(p.unit)}</td>
-        <td class="n">${money(p.cost)}</td><td class="n">${money(qty * p.cost)}</td></tr>`;
-    }).filter(Boolean);
-    main.querySelector("#out").innerHTML = table(
-      `<th>Товар</th><th class="n">Остаток</th><th class="n">Себестоимость</th><th class="n">Сумма</th>`,
-      rows, "Пока нет товаров. Добавьте их в разделе «Товары», затем оформите приход.") +
-      `<div class="card"><b>Товара на складе на ${money(sum)} сом</b></div>`;
-  };
-  main.querySelector("#wh").onchange = draw;
-  main.querySelector("#q").oninput = draw;
-  draw();
-}
 
 // Страница справочника: форма сверху, список снизу, нажатие на строку открывает запись в форме.
 async function directory(main, config) {
-  const { title, collection, sort, form, head, row, values, remove, toolbar = "" } = config;
+  const { title, collection, sort, form, head, row, values, remove } = config;
   const items = await list(collection, { sort });
   const draw = (item) => {
-    main.innerHTML = `<h1>${title}</h1>${toolbar}<form class="card">${form(item || {})}<div class="error"></div>
+    main.innerHTML = `${header(title)}<form class="card">${form(item || {})}<div class="error"></div>
       <div class="row"><button>${item ? "Сохранить" : "Добавить"}</button>
       ${item ? '<button type="button" class="alt" id="new">Отмена</button>' : ""}
       ${item && remove ? '<button type="button" class="bad" id="del">Удалить</button>' : ""}</div></form>
@@ -454,29 +560,84 @@ async function directory(main, config) {
 }
 
 async function productsPage(main) {
-  const price = 'type="number" min="0" step="0.01"';
-  await directory(main, {
-    title: "Товары", collection: "products", sort: "name",
-    form: (p) => `${field("Название", "name", p.name, "required")}
-      <div class="row">${field("Штрихкод", "barcode", p.barcode)}${field("Артикул", "sku", p.sku)}
-      ${field("Единица", "unit", p.unit ?? "шт")}</div>
-      <div class="row">${field("Цена закупки", "buy_price", p.buy_price, price)}
-      ${field("Цена продажи", "sale_price", p.sale_price, price)}
-      ${field("Минимальный остаток", "min_stock", p.min_stock, 'type="number" min="0" step="0.001"')}</div>
-      <label><input type="checkbox" name="archived"${p.archived ? " checked" : ""}> В архиве</label>`,
-    head: `<th>Товар</th><th>Штрихкод</th><th class="n">Закупка</th><th class="n">Продажа</th>`,
-    row: (p) => `<td>${esc(p.name)}${p.archived ? ' <span class="muted">(архив)</span>' : ""}</td>
-      <td>${esc(p.barcode)}</td><td class="n">${money(p.buy_price)}</td><td class="n">${money(p.sale_price)}</td>`,
-    values: (v) => ({ ...v, archived: v.archived === "on" }),
-    toolbar: '<div class="row"><a class="button" href="#products/import">Импорт из Excel</a></div>',
-  });
+  const [products, warehouses, stock] = await Promise.all([
+    list("products", { sort: "name" }), list("warehouses", { sort: "name" }), list("stock"),
+  ]);
+  main.innerHTML = `${header("Товары и остатки",
+    '<button id="add">+ Товар</button><a class="button" href="#products/import">Импорт из Excel</a><a class="button" href="#docs/new-receipt">+ Приход</a>')}
+    <div class="chips" id="chips"></div>
+    <div class="row"><label>Поиск<input id="q" placeholder="Название, артикул, штрихкод"></label>
+      <label>Склад<select id="wh">${options(warehouses, "", "Все склады")}</select></label></div>
+    <div id="out"></div>`;
+  let filter = "all";
+  const qtyOf = (p, wh) => stock.filter((r) => r.product === p.id && (!wh || r.warehouse === wh)).reduce((a, r) => a + r.qty, 0);
+  // Минимальный остаток задан на все склады вместе.
+  const isLow = (p) => p.min_stock && !p.archived && qtyOf(p) < p.min_stock;
+  const draw = () => {
+    const wh = main.querySelector("#wh").value;
+    const q = main.querySelector("#q").value.trim().toLowerCase();
+    let sum = 0;
+    const rows = products.filter((p) => `${p.name} ${p.sku} ${p.barcode}`.toLowerCase().includes(q))
+      .filter((p) => filter === "all" ? !p.archived || qtyOf(p, wh) : filter === "low" ? isLow(p) : p.archived)
+      .map((p) => {
+        const qty = qtyOf(p, wh);
+        sum += qty * p.cost;
+        return `<tr data-id="${p.id}"><td>${esc(p.name)}<br><span class="muted">${esc(p.category)}</span></td><td>${esc(p.barcode)}</td>
+          <td class="n">${money(p.buy_price)}</td><td class="n">${money(p.sale_price)}</td>
+          <td class="n${isLow(p) ? " low" : ""}">${num(qty)} ${esc(p.unit)}</td></tr>`;
+      });
+    main.querySelector("#out").innerHTML = table(
+      `<th>Товар</th><th>Штрихкод</th><th class="n">Закупка</th><th class="n">Продажа</th><th class="n">Остаток</th>`,
+      rows, products.length ? "Ничего не найдено." : "Пока нет товаров. Добавьте первый или загрузите из Excel.")
+      + `<p class="muted">Товара на складе по себестоимости: <b>${money(sum)} сом</b></p>`;
+    main.querySelectorAll("tr[data-id]").forEach((tr) => (tr.onclick = () => open(products.find((p) => p.id === tr.dataset.id))));
+  };
+
+  const open = (p) => {
+    const item = p || {};
+    const price = 'type="number" min="0" step="0.01"';
+    const categories = [...new Set(products.map((x) => x.category).filter(Boolean))];
+    const info = p ? `<p class="muted">${warehouses.map((w) =>
+      `${esc(w.name)}: <b>${num(stock.find((r) => r.product === p.id && r.warehouse === w.id)?.qty)}</b>`).join(" · ")}<br>
+      Себестоимость ${money(p.cost)}${p.cost && p.sale_price ? ` · наценка ${Math.round((p.sale_price / p.cost - 1) * 100)}%` : ""}</p>` : "";
+    const dialog = modal(p ? esc(p.name) : "Новый товар", `${info}<form>
+      ${field("Название", "name", item.name, "required")}
+      <div class="row">${field("Категория", "category", item.category, 'list="categories" maxlength="60"')}
+        ${field("Единица", "unit", item.unit ?? "шт")}</div>
+      <datalist id="categories">${categories.map((c) => `<option value="${esc(c)}">`).join("")}</datalist>
+      <div class="row">${field("Штрихкод", "barcode", item.barcode)}${field("Артикул", "sku", item.sku)}</div>
+      <div class="row">${field("Цена закупки", "buy_price", item.buy_price, price)}${field("Цена продажи", "sale_price", item.sale_price, price)}</div>
+      ${field("Минимальный остаток", "min_stock", item.min_stock, 'type="number" min="0" step="0.001"')}
+      ${p ? `<label><input type="checkbox" name="archived"${p.archived ? " checked" : ""}> В архиве (не продаётся)</label>` : ""}
+      <div class="error"></div>
+      <div class="actions"><button>${p ? "Сохранить" : "Добавить"}</button>
+        ${p ? '<button type="button" class="alt" id="income">Оприходовать</button>' : ""}
+        <button type="button" class="alt" data-close>Закрыть</button></div></form>`);
+    onSubmit(dialog.querySelector("form"), async (v) => {
+      const data = { ...v, archived: v.archived === "on", org: pb.authStore.record.org };
+      if (p) await pb.collection("products").update(p.id, data);
+      else await pb.collection("products").create(data);
+      dialog.close();
+      await productsPage(main);
+    });
+    dialog.querySelector("#income")?.addEventListener("click", () => {
+      preload = p.id;
+      location.hash = "docs/new-receipt";
+    });
+  };
+
+  main.querySelector("#add").onclick = () => open();
+  main.querySelector("#q").oninput = draw;
+  main.querySelector("#wh").onchange = draw;
+  chips(main.querySelector("#chips"), [["all", "Все"], ["low", "Заканчиваются"], ["archived", "Архив"]],
+    (value) => { filter = value; draw(); });
 }
 
 async function importPage(main) {
   const warehouses = await list("warehouses", { sort: "name" });
-  main.innerHTML = `<h1>Импорт товаров из Excel</h1>
+  main.innerHTML = `${header("Импорт товаров из Excel")}
     <div class="card"><p>В файле нужна колонка «Название» или «Наименование». Остальные по желанию: Штрихкод, Артикул,
-      Единица, Цена закупки, Цена продажи, Минимальный остаток, Остаток. Пустые ячейки ничего не меняют.</p>
+      Категория, Единица, Цена закупки, Цена продажи, Минимальный остаток, Остаток. Пустые ячейки ничего не меняют.</p>
       <div class="error"></div><button type="button" class="alt" id="template">Скачать шаблон с моими товарами</button></div>
     <div class="card"><label>Файл Excel<input type="file" id="file" accept=".xlsx,.xls"></label>
       <label>Остатки из файла оприходовать на склад<select id="wh">${options(warehouses, warehouses[0]?.id, "Не загружать остатки")}</select></label>
@@ -548,14 +709,20 @@ function warehousesPage(main) {
 
 async function docsPage(main) {
   const docs = await list("documents", { sort: "-date,-created", expand: "warehouse,to_warehouse,counterparty" });
-  main.innerHTML = `<h1>Документы</h1><div class="row">${NEW_TYPES
-    .map((type) => `<button data-type="${type}">+ ${TYPES[type]}</button>`).join("")}</div>
-    ${table(`<th>Документ</th><th>Дата</th><th>Склад</th><th>Контрагент</th><th class="n">Сумма</th>`, docs.map((d) =>
-      `<tr data-id="${d.id}"><td>${d.type === "sale" && d.shift ? "Чек" : TYPES[d.type]} № ${d.number}${d.status === "draft" ? ' <span class="muted">(черновик)</span>' : ""}</td>
-      <td>${day(d.date)}</td><td>${esc(d.expand?.warehouse?.name)}${d.expand?.to_warehouse ? " → " + esc(d.expand.to_warehouse.name) : ""}</td>
-      <td>${esc(d.expand?.counterparty?.name)}</td><td class="n">${money(d.total)}${d.debt > 0 ? `<br><span class="low">в долг ${money(d.debt)}</span>` : ""}</td></tr>`), "Документов пока нет.")}`;
-  main.querySelectorAll("button[data-type]").forEach((b) => (b.onclick = () => (location.hash = `docs/new-${b.dataset.type}`)));
-  main.querySelectorAll("tr[data-id]").forEach((tr) => (tr.onclick = () => (location.hash = `docs/${tr.dataset.id}`)));
+  main.innerHTML = `${header("Документы", NEW_TYPES
+    .map((type) => `<a class="button" href="#docs/new-${type}">+ ${TYPES[type]}</a>`).join(""))}
+    <div class="chips" id="chips"></div><div id="out"></div>`;
+  const group = (d) => (d.type === "sale" && d.shift ? "check" : d.type);
+  chips(main.querySelector("#chips"), [["all", "Все"], ["check", "Чеки"], ...Object.entries(TYPES)], (filter) => {
+    main.querySelector("#out").innerHTML = table(
+      `<th>Документ</th><th>Дата</th><th>Склад</th><th>Контрагент</th><th class="n">Сумма</th>`,
+      docs.filter((d) => filter === "all" || group(d) === filter).map((d) =>
+        `<tr data-id="${d.id}"><td>${docTitle(d)}${d.status === "draft" ? ' <span class="muted">(черновик)</span>' : ""}</td>
+        <td>${day(d.date)}</td><td>${esc(d.expand?.warehouse?.name)}${d.expand?.to_warehouse ? " → " + esc(d.expand.to_warehouse.name) : ""}</td>
+        <td>${esc(d.expand?.counterparty?.name)}</td><td class="n">${money(d.total)}${d.debt > 0 ? `<br><span class="low">в долг ${money(d.debt)}</span>` : ""}</td></tr>`),
+      "Документов нет.");
+    main.querySelectorAll("tr[data-id]").forEach((tr) => (tr.onclick = () => (location.hash = `docs/${tr.dataset.id}`)));
+  });
 }
 
 async function docPage(main, id) {
@@ -571,10 +738,15 @@ async function docPage(main, id) {
   const posted = doc.status === "posted";
   const priced = type === "receipt" || type === "sale";
   const lines = saved.map((l) => ({ product: l.product, qty: l.qty, price: l.price }));
+  if (isNew && preload) {
+    const p = products.find((x) => x.id === preload);
+    if (p) lines.push({ product: p.id, qty: 1, price: p.buy_price || 0 });
+  }
+  preload = null;
   const byId = new Map(products.map((p) => [p.id, p]));
   const lock = posted ? " disabled" : "";
 
-  main.innerHTML = `<h1>${TYPES[type]} ${doc.number ? "№ " + doc.number : "(новый)"}${posted ? " · проведён" : ""}</h1>
+  main.innerHTML = `${header(`${TYPES[type]} ${doc.number ? "№ " + doc.number : "(новый)"}${posted ? " · проведён" : ""}`)}
     <form class="card">
       <div class="row">
         <label>Дата<input type="date" name="date" value="${esc(doc.date.slice(0, 10))}" required${lock}></label>
@@ -664,40 +836,41 @@ async function docPage(main, id) {
 }
 
 async function reportPage(main) {
-  const [moves, products] = await Promise.all([
-    list("stock_moves", { filter: "kind = 'sale' || kind = 'return'", expand: "document" }), list("products"),
-  ]);
+  const products = await list("products");
   const names = new Map(products.map((p) => [p.id, p.name]));
-  main.innerHTML = `<h1>Продажи и прибыль</h1>
-    <div class="row"><label>С<input type="date" id="from" value="${today().slice(0, 8)}01"></label>
-    <label>По<input type="date" id="to" value="${today()}"></label></div><div id="out"></div>`;
-  const draw = () => {
+  main.innerHTML = `${header("Прибыль по товарам", '<button type="button" class="alt" id="excel">Скачать Excel</button>')}
+    <div class="chips" id="chips"></div>
+    <div class="row"><label>С<input type="date" id="from"></label><label>По<input type="date" id="to" value="${today()}"></label></div>
+    <div id="out"></div><div class="error"></div>`;
+  let rows = [], version = 0;
+  const draw = async () => {
+    const mine = ++version;
     const from = main.querySelector("#from").value, to = main.querySelector("#to").value;
-    const sum = new Map();
-    let revenue = 0, cost = 0;
-    for (const m of moves) {
-      const date = m.expand?.document?.date.slice(0, 10);
-      if (!date || date < from || date > to) continue;
-      const row = sum.get(m.product) || { qty: 0, revenue: 0, cost: 0 };
-      row.qty -= m.qty; row.revenue -= m.qty * m.price; row.cost -= m.qty * m.cost;
-      revenue -= m.qty * m.price; cost -= m.qty * m.cost;
-      sum.set(m.product, row);
-    }
-    main.querySelector("#out").innerHTML = `<div class="card"><b>Выручка ${money(revenue)} · себестоимость ${money(cost)}
-      · прибыль ${money(revenue - cost)} сом</b></div>` + table(
-      `<th>Товар</th><th class="n">Продано</th><th class="n">Выручка</th><th class="n">Прибыль</th>`,
-      [...sum].sort((a, b) => b[1].revenue - a[1].revenue).map(([id, r]) => `<tr><td>${esc(names.get(id))}</td>
-        <td class="n">${num(r.qty)}</td><td class="n">${money(r.revenue)}</td><td class="n">${money(r.revenue - r.cost)}</td></tr>`),
-      "За эти дни продаж нет.");
+    const moves = (await salesSince(from || "2000-01-01")).filter((m) => m.expand?.document?.date.slice(0, 10) <= to);
+    if (mine !== version) return;
+    rows = byProduct(moves).map(([id, r]) => [names.get(id), r.qty, cents(r.revenue), cents(r.cost), cents(r.revenue - r.cost)]);
+    const sum = (i) => rows.reduce((a, r) => a + r[i], 0);
+    main.querySelector("#out").innerHTML = `<div class="stats">
+      ${[["Выручка", 2], ["Себестоимость", 3], ["Прибыль", 4]].map(([label, i]) =>
+        `<div class="card"><span class="muted">${label}</span><big class="${i === 4 ? "good" : ""}">${money(sum(i))} с</big></div>`).join("")}</div>`
+      + table(`<th>Товар</th><th class="n">Продано</th><th class="n">Выручка</th><th class="n">Себестоимость</th><th class="n">Прибыль</th>`,
+        rows.map((r) => `<tr><td>${esc(r[0])}</td><td class="n">${num(r[1])}</td><td class="n">${money(r[2])}</td>
+          <td class="n">${money(r[3])}</td><td class="n good">${money(r[4])}</td></tr>`), "За эти дни продаж нет.");
   };
-  main.querySelector("#from").onchange = draw;
-  main.querySelector("#to").onchange = draw;
-  draw();
+  const show = () => run(main, draw);
+  main.querySelector("#from").onchange = main.querySelector("#to").onchange = show;
+  main.querySelector("#excel").onclick = () => run(main, () => excel.report(
+    ["Товар", "Продано", "Выручка", "Себестоимость", "Прибыль"], rows));
+  chips(main.querySelector("#chips"), [["0", "Сегодня"], ["6", "Неделя"], ["29", "Месяц"]], (days) => {
+    main.querySelector("#from").value = shiftDay(-Number(days));
+    main.querySelector("#to").value = today();
+    show();
+  });
 }
 
 function passwordPage(main) {
   const attrs = 'type="password" required';
-  main.innerHTML = `<h1>Сменить пароль</h1><form class="card auth">
+  main.innerHTML = `${header("Сменить пароль")}<form class="card auth">
     ${field("Старый пароль", "old", "", attrs + ' autocomplete="current-password"')}
     ${field("Новый пароль", "password", "", attrs + ' minlength="8" autocomplete="new-password"')}
     ${field("Новый пароль ещё раз", "repeat", "", attrs + ' minlength="8" autocomplete="new-password"')}
@@ -717,18 +890,19 @@ function passwordPage(main) {
 }
 
 async function staffPage(main) {
-  const [users, shifts] = await Promise.all([
+  const [users, shifts, todays] = await Promise.all([
     list("users", { sort: "name" }),
     owner() ? list("shifts", { filter: "status = 'open'", expand: "cashier,warehouse" }) : [],
+    list("documents", { filter: pb.filter("type = 'sale' && shift != '' && date >= {:d}", { d: today() + " 00:00:00" }) }),
   ]);
   const staff = users.filter((u) => u.role === "staff");
   const others = shifts.filter((s) => s.cashier !== pb.authStore.record.id);
-  main.innerHTML = `<h1>Сотрудники</h1>${owner() ? `<form class="card"><div class="row">${field("Имя", "name", "", "required")}
+  main.innerHTML = `${header("Сотрудники")}${owner() ? `<form class="card"><div class="row">${field("Имя", "name", "", "required")}
     ${field("Телефон", "phone", "+996", "required")}${field("Пароль", "password", "", 'type="password" minlength="8" required')}</div>
     <div class="error"></div><button>Добавить</button></form>` : ""}
-    ${table("<th>Имя</th><th>Телефон</th><th>Роль</th><th></th>", users.map((u) =>
+    ${table('<th>Имя</th><th>Телефон</th><th>Роль</th><th class="n">Чеков сегодня</th><th></th>', users.map((u) =>
       `<tr><td>${esc(u.name)}${u.blocked ? ' <span class="low">(заблокирован)</span>' : ""}</td><td>${esc(u.phone)}</td>
-      <td>${u.role === "owner" ? "Владелец" : "Сотрудник"}</td>
+      <td>${u.role === "owner" ? "Владелец" : "Сотрудник"}</td><td class="n">${todays.filter((d) => d.author === u.id).length}</td>
       <td>${owner() && u.role === "staff" ? `<button type="button" class="${u.blocked ? "alt" : "bad"}" data-block="${u.id}">
         ${u.blocked ? "Разблокировать" : "Заблокировать"}</button>` : ""}</td></tr>`), "Пока пусто.")}
     <p class="error" id="listerror"></p>
@@ -736,7 +910,7 @@ async function staffPage(main) {
       ${esc(s.expand?.warehouse?.name)}, с ${new Date(s.created).toLocaleString("ru-RU")}</p>
       <div class="row">${field("Посчитано наличных в кассе", "closing_cash", "", 'type="number" min="0" step="0.01" required')}</div>
       <div class="error"></div><button class="alt">Закрыть эту смену</button></form>`).join("")}
-    ${owner() && staff.length ? `<form class="card" id="reset"><h1>Сотрудник забыл пароль</h1><div class="row">
+    ${owner() && staff.length ? `<form class="card" id="reset"><h2>Сотрудник забыл пароль</h2><div class="row">
       <label>Сотрудник<select name="id">${options(staff)}</select></label>
       ${field("Новый пароль", "password", "", 'type="password" minlength="8" required autocomplete="new-password"')}</div>
       <div class="error"></div><p id="done"></p><button class="alt">Задать новый пароль</button></form>` : ""}`;

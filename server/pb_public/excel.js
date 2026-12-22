@@ -1,6 +1,6 @@
 // Чтение и запись Excel. Библиотека SheetJS загружается только когда нужна.
 const COLUMNS = [
-  ["name", "Название"], ["barcode", "Штрихкод"], ["sku", "Артикул"], ["unit", "Единица"],
+  ["name", "Название"], ["category", "Категория"], ["barcode", "Штрихкод"], ["sku", "Артикул"], ["unit", "Единица"],
   ["buy_price", "Цена закупки"], ["sale_price", "Цена продажи"], ["min_stock", "Минимальный остаток"], ["qty", "Остаток"],
 ];
 
@@ -20,6 +20,7 @@ function load() {
 function column(title) {
   const t = String(title).toLowerCase().replace(/ё/g, "е").trim();
   if (t.startsWith("название") || t.startsWith("наименование")) return "name";
+  if (t.startsWith("категория") || t.startsWith("групп")) return "category";
   if (t.startsWith("штрихкод") || t.startsWith("штрих-код") || t.startsWith("barcode")) return "barcode";
   if (t.startsWith("артикул")) return "sku";
   if (t.startsWith("единица") || t.startsWith("ед.")) return "unit";
@@ -63,4 +64,13 @@ export async function download(products) {
   const book = XLSX.utils.book_new();
   XLSX.utils.book_append_sheet(book, sheet, "Товары");
   XLSX.writeFile(book, "tovary.xlsx");
+}
+
+export async function report(head, rows) {
+  const XLSX = await load();
+  const sheet = XLSX.utils.aoa_to_sheet([head, ...rows]);
+  sheet["!cols"] = head.map((_, i) => ({ wch: i ? 16 : 40 }));
+  const book = XLSX.utils.book_new();
+  XLSX.utils.book_append_sheet(book, sheet, "Прибыль");
+  XLSX.writeFile(book, "pribyl.xlsx");
 }

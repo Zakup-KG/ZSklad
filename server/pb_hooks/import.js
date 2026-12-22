@@ -3,10 +3,10 @@ const lib = require(`${__hooks}/lib.js`);
 const { fail, own, create, all, round } = lib;
 
 const LIMIT = 3000;
-const TEXT = { name: 200, sku: 60, barcode: 60, unit: 20 };
+const TEXT = { name: 200, sku: 60, barcode: 60, unit: 20, category: 60 };
 const NUMBERS = ["buy_price", "sale_price", "min_stock", "qty"];
 const TITLES = {
-  name: "название", sku: "артикул", barcode: "штрихкод", unit: "единица",
+  name: "название", category: "категория", sku: "артикул", barcode: "штрихкод", unit: "единица",
   buy_price: "цена закупки", sale_price: "цена продажи", min_stock: "минимальный остаток", qty: "остаток",
 };
 

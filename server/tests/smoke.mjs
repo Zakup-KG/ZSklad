@@ -129,12 +129,13 @@ const done = await imp(file, { warehouse: bwh.id });
 const goods = Object.fromEntries((await list("products", b.token)).map((x) => [x.name, x]));
 check("импорт: товары и цены", done.status === 200 && goods["Сахар"]?.buy_price === 70.5 && goods["Сахар"]?.sale_price === 1000, done);
 check("импорт: остатки приходом", goods["Сахар"]?.cost === 70.5 && (await list("stock", b.token)).length === 2);
-const again = await imp([{ name: "Сахар", barcode: "111", sale_price: "80", qty: "10" }, { name: "  соль ", unit: "кг" }],
+const again = await imp([{ name: "Сахар", barcode: "111", sale_price: "80", qty: "10", category: "Бакалея" }, { name: "  соль ", unit: "кг" }],
   { warehouse: bwh.id });
 const after = Object.fromEntries((await list("products", b.token)).map((x) => [x.name, x]));
 const rows = await list("stock", b.token);
 check("повторный импорт обновляет и не удваивает остаток", again.data.updated === 2 && again.data.created === 0 &&
   again.data.skippedStock === 1 && rows.find((r) => r.product === goods["Сахар"].id).qty === 10, again);
+check("категория из файла", after["Сахар"]?.category === "Бакалея", after);
 check("пустые ячейки не затирают", after["Сахар"]?.buy_price === 70.5 && after["Сахар"]?.sale_price === 80, after);
 check("чужой склад в импорте не принимается", (await imp([{ name: "X" }], { warehouse: wh.id })).status === 400);
 const many = Array.from({ length: 3000 }, (_, i) => ({ name: "Товар " + i, barcode: "8" + i, buy_price: "10", qty: "1" }));
