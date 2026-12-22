@@ -6,6 +6,13 @@ const round = (v, digits) => Math.round(v * 10 ** digits) / 10 ** digits;
 const all = (app, collection, filter, params, sort) =>
   app.findRecordsByFilter(collection, filter, sort || "", 0, 0, params);
 
+// Запрос на чтение. shape задаёт поля и их типы: "" — текст, 0 — целое, -0 — дробное.
+function query(app, shape, sql, params) {
+  const rows = arrayOf(new DynamicModel(shape));
+  app.db().newQuery(sql).bind(params).all(rows);
+  return JSON.parse(JSON.stringify(rows));
+}
+
 // Запись своей организации или ошибка.
 function own(app, collection, id, orgId, message) {
   let record = null;
@@ -55,11 +62,24 @@ function checkDebtor(app, orgId, type, counterparty) {
 
 // Сколько должен покупатель нам (или мы поставщику). Минус — переплата.
 function balance(app, counterparty) {
-  let sum = 0;
-  all(app, "documents", "counterparty = {:id} && status = 'posted' && debt != 0", { id: counterparty })
-    .forEach((doc) => { sum += doc.getFloat("debt"); });
-  all(app, "payments", "counterparty = {:id}", { id: counterparty }).forEach((p) => { sum -= p.getFloat("amount"); });
-  return round(sum, 2);
+  const [row] = query(app, { sum: -0 }, `SELECT
+    COALESCE((SELECT SUM(debt) FROM documents WHERE counterparty = {:id} AND status = 'posted'), 0)
+    - COALESCE((SELECT SUM(amount) FROM payments WHERE counterparty = {:id}), 0) AS sum`, { id: counterparty });
+  return round(row.sum, 2);
+}
+
+const docUid = (body) => "doc:" + String(body.uid).slice(0, 30);
+// Документ, который уже создан этим же запросом (связь оборвалась, и браузер отправил его ещё раз).
+function sameDocument(app, orgId, body) {
+  if (body.id || !body.uid) return null;
+  const doc = all(app, "documents", "org = {:org} && uid = {:uid}", { org: orgId, uid: docUid(body) })[0];
+  if (!doc) return null;
+  const lines = all(app, "document_lines", "document = {:id}", { id: doc.id }, "@rowid");
+  const input = body.lines || [];
+  const equal = lines.length === input.length
+    && lines.every((l, i) => l.getString("product") === input[i].product && l.getFloat("qty") === round(Number(input[i].qty), 3));
+  if (!equal) fail("Прошлая попытка сработала: документ № " + doc.getInt("number") + " уже сохранён с другими товарами. Откройте его в списке документов.");
+  return doc;
 }
 
 // Создать или изменить черновик вместе со строками. Возвращает документ.
@@ -79,6 +99,7 @@ function saveDocument(app, user, body) {
     doc.set("status", "draft");
     doc.set("number", last.length ? last[0].getInt("number") + 1 : 1);
     doc.set("author", user.id);
+    if (body.uid) doc.set("uid", docUid(body));
   }
   const type = doc.getString("type");
 
@@ -102,18 +123,19 @@ function saveDocument(app, user, body) {
   for (let i = 0; i < input.length; i++) {
     const product = own(app, "products", input[i].product, orgId, "Товар не найден.");
     const qty = round(Number(input[i].qty), 3);
-    const price = round(Number(input[i].price || 0), 2);
+    // Цена закупки за штуку из цены коробки бывает дробной: лишние знаки нужны, чтобы сошлась сумма.
+    const price = round(Number(input[i].price || 0), type === "receipt" ? 6 : 2);
     const minimum = type === "inventory" ? qty >= 0 : qty > 0;
     if (!isFinite(qty) || !minimum) fail("Неверное количество: " + product.getString("name"));
     if (!isFinite(price) || price < 0) fail("Неверная цена: " + product.getString("name"));
     if (type === "inventory" && seen[product.id]) fail("Товар указан дважды: " + product.getString("name"));
     seen[product.id] = true;
-    total += qty * price;
+    total = round(total + round(qty * price, 2), 2);
     lines.push({ product: product.id, qty: qty, price: price });
   }
-  doc.set("total", round(total, 2));
-  const debt = body.debt_all ? round(total, 2) : round(Number(body.debt || 0), 2);
-  if (!isFinite(debt) || debt < 0 || debt > round(total, 2)) fail("Долг не может быть больше суммы документа.");
+  doc.set("total", total);
+  const debt = body.debt_all ? total : round(Number(body.debt || 0), 2);
+  if (!isFinite(debt) || debt < 0 || debt > total) fail("Долг не может быть больше суммы документа.");
   if (debt > 0) checkDebtor(app, orgId, type, doc.getString("counterparty"));
   doc.set("debt", debt);
   app.save(doc);
@@ -123,51 +145,82 @@ function saveDocument(app, user, body) {
   return doc;
 }
 
-// Пересчитать остатки и среднюю себестоимость товара по всем его движениям в порядке проведения.
-function recalc(app, productId) {
-  const product = app.findRecordById("products", productId);
-  const balances = {};
-  let total = 0;
-  let cost = 0;
-  all(app, "stock_moves", "product = {:id}", { id: productId }, "seq,created").forEach((move) => {
-    const qty = move.getFloat("qty");
-    if (move.getString("kind") === "receipt") {
-      const price = move.getFloat("price");
-      cost = total > 0 ? (total * cost + qty * price) / (total + qty) : price;
-      cost = round(cost, 4);
-    }
-    if (move.getFloat("cost") !== cost) {
-      move.set("cost", cost);
-      app.save(move);
-    }
-    total = round(total + qty, 3);
-    const wh = move.getString("warehouse");
-    balances[wh] = round((balances[wh] || 0) + qty, 3);
-  });
+// ---------- Остатки и себестоимость ----------
+// Состояние товара: остатки по складам (balances), всего (total) и средняя себестоимость (cost).
+// Новый документ продолжает текущее состояние, поэтому чек пробивается быстро при любой длине истории.
 
+// Учесть движение и вернуть его себестоимость. back — по какой себестоимости проданный товар возвращается.
+function applyMove(state, move) {
+  const back = move.back === undefined ? state.cost : move.back;
+  const incoming = move.kind === "receipt" ? move.price : move.kind === "return" ? back : null;
+  if (incoming !== null) {
+    state.cost = round(state.total > 0
+      ? (state.total * state.cost + move.qty * incoming) / (state.total + move.qty) : incoming, 4);
+  }
+  state.total = round(state.total + move.qty, 3);
+  state.balances[move.warehouse] = round((state.balances[move.warehouse] || 0) + move.qty, 3);
+  return move.kind === "return" ? back : state.cost;
+}
+
+function loadState(app, product) {
+  const state = { cost: product.getFloat("cost"), total: 0, balances: {} };
+  all(app, "stock", "product = {:id}", { id: product.id }).forEach((row) => {
+    state.balances[row.getString("warehouse")] = row.getFloat("qty");
+    state.total = round(state.total + row.getFloat("qty"), 3);
+  });
+  return state;
+}
+
+function saveState(app, product, state) {
   const rows = {};
-  all(app, "stock", "product = {:id}", { id: productId }).forEach((r) => { rows[r.getString("warehouse")] = r; });
-  for (const wh in rows) if (!(wh in balances)) app.delete(rows[wh]);
-  for (const wh in balances) {
-    if (balances[wh] < 0) {
+  all(app, "stock", "product = {:id}", { id: product.id }).forEach((r) => { rows[r.getString("warehouse")] = r; });
+  for (const wh in rows) if (!(wh in state.balances)) app.delete(rows[wh]);
+  for (const wh in state.balances) {
+    const qty = state.balances[wh];
+    if (qty < 0) {
+      const have = rows[wh] ? rows[wh].getFloat("qty") : 0;
       const name = app.findRecordById("warehouses", wh).getString("name");
-      fail("Недостаточно товара «" + product.getString("name") + "» на складе «" + name + "».");
+      fail("Недостаточно товара «" + product.getString("name") + "» на складе «" + name + "». Есть: " + have + ".");
     }
-    if (rows[wh]) {
-      rows[wh].set("qty", balances[wh]);
+    if (!rows[wh]) create(app, "stock", { org: product.getString("org"), warehouse: wh, product: product.id, qty: qty });
+    else if (rows[wh].getFloat("qty") !== qty) {
+      rows[wh].set("qty", qty);
       app.save(rows[wh]);
-    } else {
-      create(app, "stock", { org: product.getString("org"), warehouse: wh, product: productId, qty: balances[wh] });
     }
   }
-  product.set("cost", cost);
-  app.save(product);
+  if (product.getFloat("cost") !== state.cost) {
+    product.set("cost", state.cost);
+    app.save(product);
+  }
+}
+
+// После отмены документа: пройти все движения товара заново в порядке проведения.
+function recalc(app, productId) {
+  const product = app.findRecordById("products", productId);
+  const sources = {}; // возврат → чек, по которому он сделан
+  query(app, { document: "", source: "" }, `SELECT m.document, d.source FROM stock_moves m JOIN documents d ON d.id = m.document
+    WHERE m.product = {:id} AND m.kind = 'return'`, { id: productId }).forEach((r) => { sources[r.document] = r.source; });
+  const sold = {}; // чек → себестоимость продажи
+  const state = { cost: 0, total: 0, balances: {} };
+  all(app, "stock_moves", "product = {:id}", { id: productId }, "seq,@rowid").forEach((record) => {
+    const document = record.getString("document");
+    const cost = applyMove(state, {
+      kind: record.getString("kind"), qty: record.getFloat("qty"), price: record.getFloat("price"),
+      warehouse: record.getString("warehouse"), back: sold[sources[document]],
+    });
+    if (record.getString("kind") === "sale") sold[document] = cost;
+    if (record.getFloat("cost") !== cost) {
+      record.set("cost", cost);
+      app.save(record);
+    }
+  });
+  saveState(app, product, state);
 }
 
 function postDocument(app, orgId, id) {
   const doc = own(app, "documents", id, orgId, "Документ не найден.");
   if (doc.getString("status") !== "draft") fail("Документ уже проведён.");
-  const lines = all(app, "document_lines", "document = {:id}", { id: doc.id });
+  const lines = all(app, "document_lines", "document = {:id}", { id: doc.id }, "@rowid");
   if (!lines.length) fail("Добавьте хотя бы один товар.");
   // Вид контрагента мог измениться, пока документ был черновиком.
   if (doc.getFloat("debt") > 0) checkDebtor(app, orgId, doc.getString("type"), doc.getString("counterparty"));
@@ -175,26 +228,39 @@ function postDocument(app, orgId, id) {
   const seq = (last.length ? last[0].getInt("seq") : 0) + 1;
   const type = doc.getString("type");
   const from = doc.getString("warehouse");
-  const products = {};
+  const touched = {};
 
   lines.forEach((line) => {
-    const product = line.getString("product");
+    const id = line.getString("product");
+    if (!touched[id]) {
+      const product = app.findRecordById("products", id);
+      touched[id] = { product: product, state: loadState(app, product) };
+    }
+    const state = touched[id].state;
     const qty = line.getFloat("qty");
-    const move = (warehouse, delta) => create(app, "stock_moves", {
-      org: orgId, document: doc.id, warehouse: warehouse, product: product,
-      kind: type, qty: delta, price: line.getFloat("price"), seq: seq,
-    });
-    products[product] = true;
+    let back;
+    if (type === "return") {
+      const [sale] = query(app, { cost: -0 }, "SELECT cost FROM stock_moves WHERE document = {:d} AND product = {:p} LIMIT 1",
+        { d: doc.getString("source"), p: id });
+      if (sale) back = sale.cost;
+    }
+    const move = (warehouse, delta) => {
+      const price = line.getFloat("price");
+      const cost = applyMove(state, { kind: type, qty: delta, price: price, warehouse: warehouse, back: back });
+      create(app, "stock_moves", {
+        org: orgId, document: doc.id, warehouse: warehouse, product: id, kind: type, qty: delta, price: price, cost: cost, seq: seq,
+      });
+    };
     if (type === "receipt" || type === "return") move(from, qty);
     else if (type === "sale" || type === "writeoff") move(from, -qty);
     else if (type === "transfer") { move(from, -qty); move(doc.getString("to_warehouse"), qty); }
     else {
-      const rows = all(app, "stock", "warehouse = {:w} && product = {:p}", { w: from, p: product });
-      const delta = round(qty - (rows.length ? rows[0].getFloat("qty") : 0), 3);
+      // Инвентаризация: записываем разницу между фактом и учётом.
+      const delta = round(qty - (state.balances[from] || 0), 3);
       if (delta !== 0) move(from, delta);
     }
   });
-  Object.keys(products).forEach((p) => recalc(app, p));
+  for (const id in touched) saveState(app, touched[id].product, touched[id].state);
 
   doc.set("status", "posted");
   doc.set("seq", seq);
@@ -218,5 +284,29 @@ function cancelDocument(app, orgId, id) {
   return doc;
 }
 
-module.exports = { fail, own, create, all, round, createUser, saveDocument, postDocument, cancelDocument,
-  checkDebtor, balance, checkPassword };
+// ---------- Штрихкоды ----------
+const codesOf = (product) =>
+  [product.getString("barcode")].concat(product.getString("extra_barcodes").split(" ")).filter((c) => c);
+// Excel и часть сканеров теряют нули в начале кода, поэтому сравниваем без них.
+const codeKey = (code) => String(code).trim().toLowerCase().replace(/^0+(?=.)/, "");
+
+// Привести штрихкоды товара в порядок и проверить, что таких нет у других товаров.
+function checkCodes(app, product) {
+  const main = product.getString("barcode").replace(/\s/g, "");
+  const extra = product.getString("extra_barcodes").split(/[\s,;]+/)
+    .filter((c, i, list) => c && c !== main && list.indexOf(c) === i);
+  product.set("barcode", main);
+  product.set("extra_barcodes", extra.join(" "));
+  codesOf(product).forEach((code) => {
+    if (code.length > 60) fail("Слишком длинный штрихкод: " + code);
+    all(app, "products", "org = {:org} && id != {:id} && (barcode ~ {:c} || extra_barcodes ~ {:c})",
+      { org: product.getString("org"), id: product.id || "-", c: codeKey(code) }).forEach((other) => {
+      if (codesOf(other).some((c) => codeKey(c) === codeKey(code))) {
+        fail("Штрихкод " + code + " уже есть у товара «" + other.getString("name") + "».");
+      }
+    });
+  });
+}
+
+module.exports = { fail, own, create, all, query, round, createUser, saveDocument, sameDocument, postDocument, cancelDocument,
+  checkDebtor, balance, checkPassword, codesOf, codeKey, checkCodes };

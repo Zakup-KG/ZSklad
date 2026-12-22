@@ -1,0 +1,22 @@
+# Служба ZSklad для systemd: стартует сама после перезагрузки и перезапускается после сбоя.
+# Установка: sudo cp zsklad.service /etc/systemd/system/ && sudo systemctl enable --now zsklad
+[Unit]
+Description=ZSklad (PocketBase)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=zsklad
+Group=zsklad
+WorkingDirectory=/opt/zsklad/server
+# Zakup.KG на этом же сервере. Другой адрес и ZAKUP_SITE (ссылка «Открыть Zakup.KG») можно задать в файле sklad.env.
+Environment=ZAKUP_URL=http://127.0.0.1:8030
+EnvironmentFile=-/opt/zsklad/sklad.env
+# Только для этого компьютера: снаружи сервер доступен через Tailscale Funnel (https)
+ExecStart=/opt/zsklad/server/pocketbase serve --http 127.0.0.1:8031
+Restart=always
+RestartSec=5
+LimitNOFILE=4096
+
+[Install]
+WantedBy=multi-user.target

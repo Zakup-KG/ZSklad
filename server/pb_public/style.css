@@ -11,13 +11,17 @@ main{flex:1;min-width:0;padding:24px 20px;max-width:1200px}
 h1{font-size:26px;margin:0}h2{font-size:17px;margin:0 0 10px}
 .head{display:flex;flex-wrap:wrap;gap:10px;align-items:center;justify-content:space-between;margin-bottom:16px}
 .actions,.chips{display:flex;flex-wrap:wrap;gap:8px}.chips{margin-bottom:12px}
+a{color:var(--main)}
+.head>.actions>:first-child:not(.alt):not(span){background:var(--main);color:#fff}
 .card{background:var(--card);border-radius:14px;padding:18px;margin-bottom:12px}
-.auth{max-width:380px;margin:48px auto}
+.center{margin:0 auto}.auth{max-width:400px;margin:32px auto}.auth h1{margin-bottom:14px}.auth .actions{margin-top:10px}
+.brand{margin:0;color:var(--main);font-weight:700}.narrow{max-width:400px}
 .row{display:flex;gap:8px;flex-wrap:wrap;align-items:flex-end;margin-bottom:10px}
 .row>label{flex:1;min-width:140px;margin:0}
 label{display:block;margin-bottom:10px;font-size:13px;color:var(--muted)}
 input,select{width:100%;min-height:44px;padding:8px 12px;border:1px solid var(--edge);border-radius:10px;font:inherit;background:#fff;color:var(--text)}
-input[type=checkbox]{width:auto;min-height:0}
+input[type=checkbox]{width:20px;height:20px;min-height:0;vertical-align:middle;margin:0 6px 0 0}
+label.check{display:flex;align-items:center;min-height:44px}label.wide{flex:2 1 240px}
 button,a.button{display:inline-flex;align-items:center;justify-content:center;min-height:44px;padding:0 16px;border:1px solid var(--main);border-radius:10px;background:var(--main);color:#fff;font:inherit;font-weight:600;cursor:pointer;text-decoration:none}
 button.alt,a.button{background:#fff;color:var(--main)}button.bad{background:#fff;color:var(--bad);border-color:var(--bad)}
 button.chip{border-color:var(--edge);border-radius:22px;background:#fff;color:var(--text);font-weight:400}
@@ -29,7 +33,7 @@ table{width:100%;border-collapse:collapse}
 th,td{padding:12px;border-bottom:1px solid var(--line);text-align:left}
 th{font-size:13px;color:var(--muted);font-weight:600}
 td.n,th.n{text-align:right;white-space:nowrap}
-td input{min-width:80px}
+td input{width:110px}td select{min-width:260px}
 tr[data-id]{cursor:pointer}tr[data-id]:hover{background:#f7faf9}
 .low{color:var(--bad);font-weight:600}.good{color:var(--main);font-weight:600}.muted{color:var(--muted)}
 .error{color:var(--bad);margin:8px 0;min-height:1em}
@@ -37,11 +41,12 @@ tr[data-id]{cursor:pointer}tr[data-id]:hover{background:#f7faf9}
 /* главная */
 .stats{display:grid;grid-template-columns:repeat(auto-fit,minmax(190px,1fr));gap:12px;margin-bottom:12px}
 .stats .card{margin:0}.stats big{display:block;font-size:28px;font-weight:700;margin:4px 0}
-.two{display:grid;grid-template-columns:repeat(auto-fit,minmax(300px,1fr));gap:12px;margin-bottom:12px}
+.two{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,400px),1fr));gap:12px;margin-bottom:12px}
 .two .card{margin:0;min-width:0}
 .bars{display:flex;align-items:flex-end;gap:6px;height:180px}
 .bars i{flex:1;min-height:2px;background:#a9cfc3;border-radius:6px 6px 0 0}.bars i:last-child{background:var(--main)}
 .line{display:flex;justify-content:space-between;gap:10px;padding:9px 0;border-bottom:1px solid var(--line)}
+.line a{color:inherit;text-decoration:none}.line a:hover{text-decoration:underline}.line.axis{border:0}
 .meter{height:6px;border-radius:3px;background:var(--main);margin-top:5px}
 /* касса */
 .kassa{display:grid;grid-template-columns:minmax(0,3fr) minmax(300px,2fr);gap:12px;align-items:start}
@@ -51,13 +56,25 @@ tr[data-id]{cursor:pointer}tr[data-id]:hover{background:#f7faf9}
 .cartline{display:flex;align-items:center;gap:8px;border-bottom:1px solid var(--line);padding:8px 0}
 .cartline>div{flex:1;min-width:0}.cartline input{width:72px;text-align:center}
 .cartline b{min-width:70px;text-align:right}
+.step{display:flex;gap:4px}.step button{padding:0;width:44px}.cartline .step input{width:56px;padding:8px 2px}
 .pay{display:flex;gap:8px;margin-top:8px}.pay button{flex:1}
 button.wide{width:100%;min-height:52px}
 /* окно */
 dialog{width:calc(100% - 24px);max-width:440px;border:0;border-radius:16px;padding:20px;color:var(--text)}
+dialog table{margin-bottom:12px}dialog td,dialog th{padding:7px 0}
 dialog::backdrop{background:rgba(10,25,20,.45)}
 .receipt{max-width:340px}
-@media (max-width:900px){.kassa{grid-template-columns:minmax(0,1fr)}}
+.picks{max-height:50vh;overflow:auto;margin-bottom:12px}
+button.pick{display:flex;justify-content:space-between;gap:10px;width:100%;margin-bottom:4px;background:#fff;color:var(--text);border-color:var(--line);font-weight:500;text-align:left}
+.banner{display:block;margin-bottom:12px;padding:14px 18px;border-radius:14px;background:#fff4d6;color:#5c4300;font-weight:600;text-decoration:none}
+.accept .head{margin-bottom:10px;align-items:flex-start}.accept .info{margin:0}
+.accept .actions{align-items:center}
+#toast{position:fixed;left:50%;bottom:24px;transform:translateX(-50%);max-width:calc(100% - 24px);padding:12px 18px;border-radius:12px;background:var(--text);color:#fff;opacity:0;pointer-events:none;transition:opacity .15s;z-index:9}
+#toast.on{opacity:1}#toast.bad{background:var(--bad)}
+[hidden]{display:none!important}
+:focus-visible{outline:3px solid #7cc3ae;outline-offset:1px}
+/* На узком экране плитки прокручиваются внутри, чтобы чек всегда был рядом. */
+@media (max-width:900px){.kassa{grid-template-columns:minmax(0,1fr)}.tiles{max-height:46vh;overflow-y:auto}}
 @media (max-width:620px){
   .shell{display:block}
   nav{flex-direction:row;overflow-x:auto;padding:8px;white-space:nowrap}
@@ -66,13 +83,15 @@ dialog::backdrop{background:rgba(10,25,20,.45)}
   .card{padding:14px}
   th,td{padding:10px 6px}
   td input{min-width:0;width:64px}
+  td select{min-width:180px}
+  .cartline{flex-wrap:wrap}.cartline>div{flex:1 1 100%}.cartline b{margin-left:auto}
 }
 @media print{
-  nav,.noprint,.head{display:none}
+  @page{margin:3mm}
   body{background:#fff;font-size:12px}
-  main{padding:0;max-width:none}
+  /* Печатаем только подготовленный кусок: чек или отчёт по смене. */
+  body.printing>:not(#print){display:none!important}
   .receipt{padding:0;margin:0;max-width:72mm}
+  td,th{padding:3px 0;color:#000}
 }
-.head .actions>:first-child:not(.alt){background:var(--main);color:#fff}
-.line a{color:inherit;text-decoration:none}
-.line.axis{border:0}
+@media (prefers-reduced-motion:reduce){#toast{transition:none}}

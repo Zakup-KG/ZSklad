@@ -33,7 +33,11 @@ function read(row) {
 
 // Ищем товар по штрихкоду, затем по артикулу, затем по названию.
 function match(index, data) {
-  if (data.barcode && index.barcode[data.barcode]) return index.barcode[data.barcode];
+  if (data.barcode && index.barcode[lib.codeKey(data.barcode)]) {
+    const found = index.barcode[lib.codeKey(data.barcode)];
+    delete data.barcode; // штрихкод уже записан у товара
+    return found;
+  }
   const fields = ["sku", "name"];
   for (let i = 0; i < fields.length; i++) {
     const field = fields[i];
@@ -57,7 +61,7 @@ function run(app, user, body) {
 
   const index = { barcode: {}, sku: {}, name: {} };
   all(app, "products", "org = {:org}", { org: orgId }).forEach((product) => {
-    if (product.getString("barcode")) index.barcode[product.getString("barcode")] = product;
+    lib.codesOf(product).forEach((code) => { index.barcode[lib.codeKey(code)] = product; });
     ["sku", "name"].forEach((field) => {
       const value = key(product.getString(field));
       if (value) (index[field][value] = index[field][value] || []).push(product);
@@ -83,7 +87,7 @@ function run(app, user, body) {
     if (!product && !data.name) return error("Нет названия.");
 
     // Новый товар различаем по штрихкоду, без него по артикулу или названию.
-    const own_key = data.barcode ? "b" + data.barcode : data.sku ? "s" + key(data.sku) : "n" + key(data.name);
+    const own_key = data.barcode ? "b" + lib.codeKey(data.barcode) : data.sku ? "s" + key(data.sku) : "n" + key(data.name);
     if (product ? usedProducts[product.id] : usedKeys[own_key]) return error("Этот товар уже есть выше в файле.");
     if (product) usedProducts[product.id] = true; else usedKeys[own_key] = true;
 

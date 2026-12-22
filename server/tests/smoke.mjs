@@ -236,5 +236,75 @@ check("владелец закрыл смену заблокированного
 check("разблокирован и входит", (await block(staffId, a.token, false)).status === 200 &&
   (await login(staffPhone, "another-pass1")).status === 200);
 
+// ---------- возврат по себестоимости продажи ----------
+const own = async (type, qty, price, product) => api("POST", "/api/sklad/documents",
+  { type, date: "2026-02-01", warehouse: wh.id, lines: [{ product, qty, price }], post: true }, a.token);
+const tea = (await api("POST", "/api/collections/products/records",
+  { org: a.org, name: "Чай", barcode: "0460123", extra_barcodes: "777, 888;777", sale_price: 100 }, a.token)).data;
+await own("receipt", 10, 40, tea.id);
+await api("POST", "/api/sklad/shift/open", { warehouse: wh.id, opening_cash: 0 }, a.token);
+const teaCheck = await sell({ date: "2026-02-01", lines: [{ product: tea.id, qty: 5 }], total: 500 });
+await own("receipt", 5, 70, tea.id); // средняя: (5·40 + 5·70) / 10 = 55
+const teaBack = await api("POST", `/api/sklad/checks/${teaCheck.data.id}/return`,
+  { uid: "tb" + stamp, date: "2026-02-01", method: "cash", lines: [{ product: tea.id, qty: 5 }] }, a.token);
+const teaCost = (await api("GET", `/api/collections/products/records/${tea.id}`, null, a.token)).data.cost;
+check("возврат приходит по себестоимости продажи", teaBack.status === 200 && teaCost === 50, teaCost);
+const report = (await api("GET", "/api/sklad/report?from=2026-02-01&to=2026-02-01", null, a.token)).data;
+check("отчёт: полный возврат обнуляет выручку и прибыль",
+  report.products[0]?.revenue === 0 && report.products[0]?.cost === 0 && report.days[0]?.checks === 1, report);
+
+// ---------- штрихкоды ----------
+check("другие штрихкоды без повторов", tea.extra_barcodes === "777 888", tea);
+const dup = await api("POST", "/api/collections/products/records", { org: a.org, name: "Кофе", barcode: "888" }, a.token);
+check("занятый штрихкод не принимается", dup.status === 400 && /Чай/.test(dup.data.message), dup);
+check("нули в начале штрихкода не мешают", (await api("POST", "/api/collections/products/records",
+  { org: a.org, name: "Кофе", barcode: "460123" }, a.token)).status === 400);
+check("свой штрихкод сохраняется повторно", (await api("PATCH", `/api/collections/products/records/${tea.id}`,
+  { barcode: "0460123", extra_barcodes: "777 888 999" }, a.token)).status === 200);
+const viaExtra = await imp([{ name: "Чай листовой", barcode: "999" }], {}, a.token);
+const teaNow = (await api("GET", `/api/collections/products/records/${tea.id}`, null, a.token)).data;
+check("импорт находит товар по второму штрихкоду", viaExtra.data.updated === 1 && teaNow.barcode === "0460123", teaNow);
+
+// ---------- касса: цены, внесение и изъятие ----------
+const stale = await sell({ lines: [{ product: tea.id, qty: 1 }], total: 90 });
+check("чек со старой ценой не проходит", stale.status === 400 && /Цены изменились/.test(stale.data.message), stale);
+const again1 = await sell({ uid: "same" + stamp, lines: [{ product: tea.id, qty: 1 }], total: 100 });
+const again2 = await sell({ uid: "same" + stamp, lines: [{ product: tea.id, qty: 2 }], total: 200 });
+check("другой чек с тем же номером запроса не теряется молча", again1.status === 200 && again2.status === 400
+  && again2.data.data.uid.code === "check_exists", again2);
+await api("POST", `/api/sklad/checks/${again1.data.id}/return`, { uid: "sr" + stamp, date: "2026-01-11", method: "cash", lines: [{ product: tea.id, qty: 1 }] }, a.token);
+const twin = { uid: "tw" + stamp, type: "receipt", date: "2026-02-02", warehouse: wh.id, lines: [{ product: tea.id, qty: 1, price: 1 }] };
+check("повтор документа после обрыва связи не создаёт второй",
+  (await api("POST", "/api/sklad/documents", twin, a.token)).data.id === (await api("POST", "/api/sklad/documents", twin, a.token)).data.id);
+const cashOp = (kind, amount, id) => api("POST", "/api/sklad/shift/cash", { uid: id + stamp, kind, amount }, a.token);
+await cashOp("in", 1000, "ci");
+await cashOp("in", 1000, "ci");
+check("изъять больше, чем есть, нельзя", (await cashOp("out", 1001, "co1")).status === 400);
+await cashOp("out", 300, "co2");
+const cashShift = (await api("GET", "/api/sklad/shift", null, a.token)).data;
+check("внесение и изъятие в итогах смены", cashShift.totals.cash_in === 1000 && cashShift.totals.cash_out === 300
+  && cashShift.totals.expected_cash === 700, cashShift.totals);
+await api("POST", "/api/sklad/shift/close", { closing_cash: 700 }, a.token);
+const past = await api("GET", `/api/sklad/shifts/${cashShift.shift.id}`, null, a.token);
+check("отчёт по закрытой смене", past.data.totals?.expected_cash === 700 && past.data.shift.status === "closed", past);
+check("чужая смена не видна", (await api("GET", `/api/sklad/shifts/${cashShift.shift.id}`, null, b.token)).status === 400);
+
+// ---------- долги ----------
+const debtRows = (await api("GET", "/api/sklad/debts", null, a.token)).data;
+check("сводка долгов сходится с документами", debtRows.find((r) => r.id === vendor)?.left === (await owed(vendor)), debtRows);
+check("чужие долги не видны", !(await api("GET", "/api/sklad/debts", null, b.token)).data.some((r) => r.id === vendor));
+
+// ---------- защита ----------
+const from = (ip, path, options = {}) => fetch(URL_ + path, { ...options, headers: { "X-Forwarded-For": ip, "Content-Type": "application/json", ...options.headers } });
+const ip = "203.0.113." + (Number(stamp) % 250);
+const tries = [];
+for (let i = 0; i < 12; i++) tries.push((await from(ip, "/api/collections/users/auth-with-password",
+  { method: "POST", body: JSON.stringify({ identity: staffPhone, password: "wrong" + i }) })).status);
+check("подбор пароля из интернета ограничен", tries.slice(0, 10).every((x) => x === 400) && tries[11] === 429, tries);
+check("панель PocketBase закрыта из интернета",
+  (await from(ip, "/_/", { headers: { "Tailscale-Funnel-Request": "?1" } })).status === 404);
+const page = await fetch(URL_ + "/");
+check("браузер всегда проверяет новую версию сайта", page.headers.get("cache-control") === "no-cache", page.headers.get("cache-control"));
+
 console.log(failed ? `Ошибок: ${failed}` : "Всё в порядке");
 process.exit(failed ? 1 : 0);

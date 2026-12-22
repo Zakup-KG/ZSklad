@@ -31,6 +31,8 @@ routerAdd("POST", "/api/sklad/documents", (e) => {
   const body = e.requestInfo().body;
   let id = "";
   e.app.runInTransaction((tx) => {
+    const same = lib.sameDocument(tx, e.auth.getString("org"), body);
+    if (same) { id = same.id; return; }
     id = lib.saveDocument(tx, e.auth, body).id;
     if (body.post) lib.postDocument(tx, e.auth.getString("org"), id);
   });
@@ -54,15 +56,34 @@ routerAdd("DELETE", "/api/sklad/documents/{id}", (e) => {
   return e.json(200, { ok: true });
 }, $apis.requireAuth("users"));
 
-// Себестоимость считает только сервер.
+// Себестоимость считает только сервер; штрихкод не должен повторяться у разных товаров.
 onRecordCreateRequest((e) => {
+  const lib = require(`${__hooks}/lib.js`);
   if (!e.hasSuperuserAuth()) e.record.set("cost", 0);
+  lib.checkCodes(e.app, e.record);
   e.next();
 }, "products");
 onRecordUpdateRequest((e) => {
+  const lib = require(`${__hooks}/lib.js`);
   if (!e.hasSuperuserAuth()) e.record.set("cost", e.record.original().getFloat("cost"));
+  lib.checkCodes(e.app, e.record);
   e.next();
 }, "products");
+
+// Проверка входа: 401, если сотрудника заблокировали или пароль сменили на другом устройстве.
+routerAdd("GET", "/api/sklad/me", (e) => e.json(200, { ok: true }), $apis.requireAuth("users"));
+
+// ---------- Отчёты ----------
+routerAdd("GET", "/api/sklad/report", (e) => {
+  const reports = require(`${__hooks}/reports.js`);
+  const q = e.requestInfo().query;
+  return e.json(200, reports.sales(e.app, e.auth.getString("org"), q.from, q.to));
+}, $apis.requireAuth("users"));
+
+routerAdd("GET", "/api/sklad/debts", (e) => {
+  const reports = require(`${__hooks}/reports.js`);
+  return e.json(200, reports.debts(e.app, e.auth.getString("org")));
+}, $apis.requireAuth("users"));
 
 // ---------- Касса ----------
 routerAdd("GET", "/api/sklad/shift", (e) => {
@@ -84,6 +105,21 @@ routerAdd("POST", "/api/sklad/shift/close", (e) => {
   let shift;
   e.app.runInTransaction((tx) => { shift = kassa.close(tx, e.auth, body); });
   return e.json(200, shift);
+}, $apis.requireAuth("users"));
+
+routerAdd("POST", "/api/sklad/shift/cash", (e) => {
+  const kassa = require(`${__hooks}/kassa.js`);
+  const body = e.requestInfo().body;
+  e.app.runInTransaction((tx) => { kassa.moveCash(tx, e.auth, body); });
+  return e.json(200, { ok: true });
+}, $apis.requireAuth("users"));
+
+// Отчёт по смене, в том числе закрытой.
+routerAdd("GET", "/api/sklad/shifts/{id}", (e) => {
+  const lib = require(`${__hooks}/lib.js`);
+  const kassa = require(`${__hooks}/kassa.js`);
+  const shift = lib.own(e.app, "shifts", e.request.pathValue("id"), e.auth.getString("org"), "Смена не найдена.");
+  return e.json(200, { shift: shift, totals: kassa.totals(e.app, shift) });
 }, $apis.requireAuth("users"));
 
 routerAdd("POST", "/api/sklad/checks", (e) => {

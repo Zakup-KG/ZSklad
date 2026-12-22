@@ -1,4 +1,4 @@
-# Проверка сервера: чистая база, миграции и хуки из репозитория, server/tests/smoke.mjs.
+# Проверка на чистых базах: сценарии склада, случайная проверка учёта и связь с настоящим кодом Zakup.KG.
 name: Сервер
 
 on:
@@ -48,16 +48,36 @@ jobs:
             echo "::error::PocketBase из образа не совпадает с официальным ($PB_SHA256). Тест остановлен."; exit 1; }
           chmod +x "$RUNNER_TEMP/pb/pocketbase"
           "$RUNNER_TEMP/pb/pocketbase" --version
-      - name: Запустить сервер
+      - name: Скачать Zakup.KG для проверки связи
+        uses: actions/checkout@v4
+        with:
+          repository: Zakup-KG/Zakup.KG
+          path: zakup-kg
+      - name: Запустить оба сервера
         run: |
           PB="$RUNNER_TEMP/pb/pocketbase"
-          "$PB" serve --dir "$RUNNER_TEMP/pb_data" --migrationsDir server/pb_migrations --hooksDir server/pb_hooks \
-            --publicDir server/pb_public --http 127.0.0.1:8090 > "$RUNNER_TEMP/pb.log" 2>&1 &
-          for i in $(seq 60); do curl -sf http://127.0.0.1:8090/api/health > /dev/null && break; sleep 0.5; done
-          curl -sf http://127.0.0.1:8090/api/health > /dev/null
-      - name: Smoke-тест
+          start() { # папка сервера, порт
+            "$PB" serve --dir "$RUNNER_TEMP/data$2" --migrationsDir "$1/pb_migrations" --hooksDir "$1/pb_hooks" \
+              --publicDir "$1/pb_public" --http "127.0.0.1:$2" > "$RUNNER_TEMP/$2.log" 2>&1 &
+            for i in $(seq 60); do curl -sf "http://127.0.0.1:$2/api/health" > /dev/null && return; sleep 0.5; done
+            return 1
+          }
+          start zakup-kg/server 8098
+          "$PB" superuser upsert su@example.com supass12345 --dir "$RUNNER_TEMP/data8098"
+          ZAKUP_URL=http://127.0.0.1:8098 start server 8090
+      - name: Основные сценарии
         working-directory: server
         run: node tests/smoke.mjs
+      - name: Случайная проверка учёта
+        working-directory: server
+        run: node tests/ledger.mjs 400
+      - name: Связь с Zakup.KG
+        working-directory: server
+        env:
+          ZAKUP_URL: http://127.0.0.1:8098
+          ZAKUP_SU_EMAIL: su@example.com
+          ZAKUP_SU_PASSWORD: supass12345
+        run: node tests/zakup.mjs
       - name: Журнал сервера
         if: failure()
-        run: tail -n 200 "$RUNNER_TEMP/pb.log"
+        run: tail -n 100 "$RUNNER_TEMP/8090.log" "$RUNNER_TEMP/8098.log"

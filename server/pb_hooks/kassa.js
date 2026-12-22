@@ -1,6 +1,6 @@
 // Касса. Подключается из sklad.pb.js через require.
 const lib = require(`${__hooks}/lib.js`);
-const { fail, own, create, all, round } = lib;
+const { fail, own, create, all, query, round } = lib;
 
 function openShift(app, user) {
   return all(app, "shifts", "cashier = {:u} && status = 'open'", { u: user.id })[0] || null;
@@ -12,23 +12,41 @@ function needShift(app, user) {
 function totals(app, shift) {
   const t = {
     count: 0, sale_cash: 0, sale_card: 0, return_cash: 0, return_card: 0, sale_debt: 0, debt_in: 0, paid_out: 0,
+    cash_in: 0, cash_out: 0,
   };
-  all(app, "documents", "shift = {:id} && status = 'posted'", { id: shift.id }).forEach((doc) => {
-    const type = doc.getString("type");
-    if (type === "sale") {
-      t.count++;
-      t.sale_debt = round(t.sale_debt + doc.getFloat("debt"), 2);
-    }
-    t[type + "_cash"] = round(t[type + "_cash"] + doc.getFloat("pay_cash"), 2);
-    t[type + "_card"] = round(t[type + "_card"] + doc.getFloat("pay_card"), 2);
+  const params = { id: shift.id };
+  query(app, { type: "", n: 0, cash: -0, card: -0, debt: -0 }, `SELECT type, COUNT(*) n, SUM(pay_cash) cash, SUM(pay_card) card,
+    SUM(debt) debt FROM documents WHERE shift = {:id} AND status = 'posted' GROUP BY type`, params).forEach((r) => {
+    if (r.type === "sale") { t.count = r.n; t.sale_debt = round(r.debt, 2); }
+    t[r.type + "_cash"] = round(r.cash, 2);
+    t[r.type + "_card"] = round(r.card, 2);
   });
   // Наличные оплаты долгов, прошедшие через кассу этой смены.
-  all(app, "payments", "shift = {:id} && method = 'cash'", { id: shift.id }).forEach((p) => {
-    const field = p.getString("kind") === "customer" ? "debt_in" : "paid_out";
-    t[field] = round(t[field] + p.getFloat("amount"), 2);
-  });
-  t.expected_cash = round(shift.getFloat("opening_cash") + t.sale_cash - t.return_cash + t.debt_in - t.paid_out, 2);
+  query(app, { kind: "", sum: -0 }, `SELECT kind, SUM(amount) sum FROM payments
+    WHERE shift = {:id} AND method = 'cash' GROUP BY kind`, params)
+    .forEach((r) => { t[r.kind === "customer" ? "debt_in" : "paid_out"] = round(r.sum, 2); });
+  query(app, { plus: 0, sum: -0 }, "SELECT amount > 0 plus, SUM(amount) sum FROM cash_moves WHERE shift = {:id} GROUP BY 1", params)
+    .forEach((r) => { t[r.plus ? "cash_in" : "cash_out"] = round(Math.abs(r.sum), 2); });
+  t.expected_cash = round(shift.getFloat("opening_cash") + t.sale_cash - t.return_cash + t.debt_in - t.paid_out
+    + t.cash_in - t.cash_out, 2);
   return t;
+}
+
+// Внести или изъять наличные во время смены.
+function moveCash(app, user, body) {
+  const orgId = user.getString("org");
+  const uid = String(body.uid || "");
+  if (!uid) fail("Нет идентификатора операции.");
+  const repeat = all(app, "cash_moves", "org = {:org} && uid = {:uid}", { org: orgId, uid: uid })[0];
+  if (repeat) return repeat;
+  const shift = needShift(app, user);
+  const amount = money(body.amount, "Неверная сумма.");
+  if (!(amount > 0)) fail("Укажите сумму.");
+  const out = body.kind === "out";
+  if (out && amount > totals(app, shift).expected_cash) fail("В кассе нет столько наличных.");
+  return create(app, "cash_moves", {
+    org: orgId, shift: shift.id, author: user.id, amount: out ? -amount : amount, uid: uid, note: String(body.note || ""),
+  });
 }
 
 const money = (value, message) => {
@@ -106,7 +124,12 @@ function document(app, user, shift, body, type, data, lines) {
 // Продажа через кассу. Цены берёт сервер из карточек товаров.
 function sell(app, user, body) {
   const repeat = existing(app, user, body);
-  if (repeat) return repeat;
+  if (repeat) {
+    if (body.total === undefined || round(Number(body.total), 2) === repeat.getFloat("total")) return repeat;
+    const message = "Прошлая попытка сработала: чек № " + repeat.getInt("number") + " на " + repeat.getFloat("total")
+      + " сом уже пробит, товары в нём другие. Если этот чек нужен отдельно, нажмите ещё раз.";
+    throw new BadRequestError(message, { uid: new ValidationError("check_exists", message) });
+  }
   const shift = needShift(app, user);
   const wanted = quantities(body.lines);
   let total = 0;
@@ -118,6 +141,10 @@ function sell(app, user, body) {
     total = round(total + round(wanted[id] * price, 2), 2);
     return { product: id, qty: wanted[id], price: price };
   });
+  // Цену могли изменить, пока кассир набирал чек: покупатель должен заплатить то, что видел на экране.
+  if (body.total !== undefined && round(Number(body.total), 2) !== total) {
+    fail("Цены изменились. Проверьте чек: теперь " + total + " сом.");
+  }
   const card = money(body.pay_card, "Неверная сумма оплаты картой.");
   if (card > total) fail("Картой нельзя оплатить больше суммы чека.");
   const debt = money(body.debt, "Неверная сумма долга.");
@@ -221,4 +248,4 @@ function removePayment(app, user, id) {
   app.delete(payment);
 }
 
-module.exports = { openShift, totals, open, close, closeOther, sell, giveBack, pay, removePayment };
+module.exports = { openShift, totals, open, close, closeOther, sell, giveBack, pay, removePayment, moveCash };
