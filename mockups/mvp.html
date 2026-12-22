@@ -1,0 +1,373 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Zakup Склад — макет</title>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Onest:wght@400;500;600;700&display=swap">
+<style>
+body{margin:0;background:#f3f5f4}
+a{color:#0f6b56}a:hover{color:#0a4d3e}
+button,input{font-family:inherit;font-size:15px}
+button{cursor:pointer;min-height:44px}
+@media (max-width:620px){.nav{flex-wrap:nowrap!important;overflow-x:auto;padding:8px!important}.nav>*{flex:0 0 auto!important}.note{display:none}.main{padding:16px 12px!important}}
+</style>
+</head>
+<body>
+<div id="root"></div>
+<template id="template">
+<div style="display:flex;flex-wrap:wrap;align-items:stretch;font-family:Onest,system-ui,sans-serif;color:#17211e;min-height:100vh">
+  <nav class="nav" style="flex:1 0 220px;max-width:100%;background:#12241f;padding:16px 12px;box-sizing:border-box;display:flex;flex-wrap:wrap;gap:4px;align-content:flex-start">
+    <div style="flex:1 1 100%;color:#fff;font-weight:700;font-size:19px;padding:4px 10px 12px">Zakup Склад</div>
+    <sc-for list="{{ menu }}" as="m" hint-placeholder-count="7">
+      <button onClick="{{ m.go }}" style="flex:1 1 130px;text-align:left;border:0;border-radius:10px;padding:0 12px;background:{{ m.bg }};color:{{ m.color }};font-weight:500">{{ m.label }}</button>
+    </sc-for>
+    <div class="note" style="flex:1 1 100%;color:#9fb8b0;font-size:13px;padding:12px 10px">Макет. Данные выдуманные, ничего не сохраняется.</div>
+  </nav>
+
+  <main class="main" style="flex:999 1 340px;min-width:0;padding:24px 20px;box-sizing:border-box;display:flex;flex-direction:column;gap:16px">
+    <div style="display:flex;flex-wrap:wrap;gap:10px;align-items:center;justify-content:space-between">
+      <h1 style="margin:0;font-size:26px">{{ title }}</h1>
+      <div style="display:flex;flex-wrap:wrap;gap:8px">
+        <sc-for list="{{ actions }}" as="a" hint-placeholder-count="2">
+          <button onClick="{{ a.run }}" style="border:1px solid #0f6b56;border-radius:10px;padding:0 16px;background:{{ a.bg }};color:{{ a.color }};font-weight:600">{{ a.label }}</button>
+        </sc-for>
+      </div>
+    </div>
+    <sc-if value="{{ toast }}" hint-placeholder-val="{{ false }}">
+      <div style="background:#fff4d6;border-radius:10px;padding:12px 16px;color:#5c4300">{{ toast }}</div>
+    </sc-if>
+
+    <sc-if value="{{ hasChips }}" hint-placeholder-val="{{ false }}">
+      <div style="display:flex;flex-wrap:wrap;gap:8px">
+        <sc-for list="{{ chips }}" as="f" hint-placeholder-count="3">
+          <button onClick="{{ f.pick }}" style="border:1px solid #cfd8d5;border-radius:22px;padding:0 16px;background:{{ f.bg }};color:{{ f.color }}">{{ f.label }}</button>
+        </sc-for>
+      </div>
+    </sc-if>
+    <sc-if value="{{ hasSearch }}" hint-placeholder-val="{{ false }}">
+      <input aria-label="Поиск" placeholder="Поиск по названию или штрихкоду" value="{{ query }}" onChange="{{ search }}" style="height:46px;border:1px solid #cfd8d5;border-radius:10px;padding:0 14px">
+    </sc-if>
+
+    <sc-if value="{{ isHome }}" hint-placeholder-val="{{ true }}">
+      <div style="display:flex;flex-wrap:wrap;gap:12px">
+        <sc-for list="{{ stats }}" as="s" hint-placeholder-count="4">
+          <div style="flex:1 1 190px;background:#fff;border-radius:14px;padding:16px 18px">
+            <div style="color:#5a6964;font-size:14px">{{ s.label }}</div>
+            <div style="font-size:28px;font-weight:700;margin:4px 0;color:{{ s.color }}">{{ s.value }}</div>
+            <div style="color:#5a6964;font-size:13px">{{ s.note }}</div>
+          </div>
+        </sc-for>
+      </div>
+      <div style="display:flex;flex-wrap:wrap;gap:12px;align-items:stretch">
+        <section style="flex:2 1 420px;background:#fff;border-radius:14px;padding:18px;min-width:0">
+          <h2 style="margin:0 0 14px;font-size:17px">Выручка за 14 дней</h2>
+          <div style="display:flex;align-items:flex-end;gap:6px;height:180px">
+            <sc-for list="{{ bars }}" as="b" hint-placeholder-count="14">
+              <div title="{{ b.tip }}" style="flex:1;height:{{ b.h }};background:{{ b.bg }};border-radius:6px 6px 0 0"></div>
+            </sc-for>
+          </div>
+          <div style="display:flex;justify-content:space-between;color:#5a6964;font-size:13px;margin-top:6px"><span>9 декабря</span><span>сегодня</span></div>
+        </section>
+        <section style="flex:1 1 260px;background:#fff;border-radius:14px;padding:18px">
+          <h2 style="margin:0 0 10px;font-size:17px">Заканчивается</h2>
+          <sc-for list="{{ low }}" as="l" hint-placeholder-count="5">
+            <div style="display:flex;justify-content:space-between;gap:10px;padding:9px 0;border-bottom:1px solid #e6ebe9"><span>{{ l.name }}</span><b style="color:#b42318;white-space:nowrap">{{ l.qty }}</b></div>
+          </sc-for>
+        </section>
+      </div>
+      <div style="display:flex;flex-wrap:wrap;gap:12px">
+        <section style="flex:1 1 300px;background:#fff;border-radius:14px;padding:18px">
+          <h2 style="margin:0 0 10px;font-size:17px">Лидеры по прибыли</h2>
+          <sc-for list="{{ top }}" as="t" hint-placeholder-count="5">
+            <div style="padding:8px 0"><div style="display:flex;justify-content:space-between;gap:10px"><span>{{ t.name }}</span><b>{{ t.sum }}</b></div><div style="height:6px;border-radius:3px;background:#0f6b56;width:{{ t.w }};margin-top:5px"></div></div>
+          </sc-for>
+        </section>
+        <section style="flex:1 1 300px;background:#fff;border-radius:14px;padding:18px">
+          <h2 style="margin:0 0 10px;font-size:17px">Последние операции</h2>
+          <sc-for list="{{ recent }}" as="r" hint-placeholder-count="5">
+            <div style="display:flex;justify-content:space-between;gap:10px;padding:9px 0;border-bottom:1px solid #e6ebe9"><div><div>{{ r.a }}</div><div style="color:#5a6964;font-size:13px">{{ r.b }}</div></div><b style="white-space:nowrap">{{ r.e }}</b></div>
+          </sc-for>
+        </section>
+      </div>
+    </sc-if>
+
+    <sc-if value="{{ isKassa }}" hint-placeholder-val="{{ false }}">
+      <div style="display:flex;flex-wrap:wrap;gap:12px;align-items:flex-start">
+        <section style="flex:3 1 380px;min-width:0;display:flex;flex-direction:column;gap:10px">
+          <div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:10px">
+            <sc-for list="{{ tiles }}" as="t" hint-placeholder-count="12">
+              <button onClick="{{ t.add }}" style="text-align:left;border:1px solid #dde4e2;border-radius:12px;background:#fff;padding:12px;min-height:96px;display:flex;flex-direction:column;justify-content:space-between;gap:8px;color:#17211e">
+                <span style="font-weight:500">{{ t.name }}</span>
+                <span style="display:flex;justify-content:space-between;width:100%"><b>{{ t.price }}</b><span style="color:#5a6964;font-size:13px">{{ t.qty }}</span></span>
+              </button>
+            </sc-for>
+          </div>
+        </section>
+        <section style="flex:2 1 300px;background:#fff;border-radius:14px;padding:18px;display:flex;flex-direction:column;gap:10px">
+          <h2 style="margin:0;font-size:17px">Чек № {{ checkNo }}</h2>
+          <sc-if value="{{ empty }}" hint-placeholder-val="{{ true }}"><div style="color:#5a6964;padding:20px 0">Нажмите на товар, чтобы добавить.</div></sc-if>
+          <sc-for list="{{ cart }}" as="c" hint-placeholder-count="0">
+            <div style="display:flex;align-items:center;gap:8px;border-bottom:1px solid #e6ebe9;padding-bottom:8px">
+              <div style="flex:1;min-width:0"><div>{{ c.name }}</div><div style="color:#5a6964;font-size:13px">{{ c.price }}</div></div>
+              <button aria-label="Меньше" onClick="{{ c.minus }}" style="width:44px;border:1px solid #cfd8d5;border-radius:10px;background:#fff">−</button>
+              <b style="min-width:22px;text-align:center">{{ c.n }}</b>
+              <button aria-label="Больше" onClick="{{ c.plus }}" style="width:44px;border:1px solid #cfd8d5;border-radius:10px;background:#fff">+</button>
+              <b style="min-width:58px;text-align:right">{{ c.sum }}</b>
+            </div>
+          </sc-for>
+          <div style="display:flex;justify-content:space-between;font-size:26px;font-weight:700;padding-top:6px"><span>Итого</span><span>{{ total }}</span></div>
+          <button onClick="{{ payCash }}" style="border:0;border-radius:12px;background:#0f6b56;color:#fff;font-weight:700;min-height:52px">Наличными</button>
+          <div style="display:flex;gap:8px">
+            <button onClick="{{ payCard }}" style="flex:1;border:1px solid #0f6b56;border-radius:12px;background:#fff;color:#0f6b56;font-weight:600">Картой / QR</button>
+            <button onClick="{{ payDebt }}" style="flex:1;border:1px solid #b42318;border-radius:12px;background:#fff;color:#b42318;font-weight:600">В долг</button>
+          </div>
+        </section>
+      </div>
+    </sc-if>
+
+    <sc-if value="{{ isTable }}" hint-placeholder-val="{{ false }}">
+      <div style="background:#fff;border-radius:14px;overflow-x:auto">
+        <div style="min-width:640px">
+          <div style="display:grid;grid-template-columns:2.2fr 1.2fr 1fr 1fr 1fr;gap:10px;padding:12px 18px;color:#5a6964;font-size:13px;font-weight:600;border-bottom:1px solid #dde4e2">
+            <span>{{ h1 }}</span><span>{{ h2 }}</span><span style="text-align:right">{{ h3 }}</span><span style="text-align:right">{{ h4 }}</span><span style="text-align:right">{{ h5 }}</span>
+          </div>
+          <sc-for list="{{ rows }}" as="r" hint-placeholder-count="8">
+            <button onClick="{{ r.open }}" style="display:grid;width:100%;text-align:left;background:none;border:0;border-radius:0;color:#17211e;grid-template-columns:2.2fr 1.2fr 1fr 1fr 1fr;gap:10px;padding:13px 18px;border-bottom:1px solid #eef1f0">
+              <span style="font-weight:500">{{ r.a }}</span><span style="color:#5a6964">{{ r.b }}</span><span style="text-align:right">{{ r.c }}</span><span style="text-align:right">{{ r.d }}</span><span style="text-align:right;font-weight:600;color:{{ r.color }}">{{ r.e }}</span>
+            </button>
+          </sc-for>
+        </div>
+      </div>
+    </sc-if>
+  </main>
+  <sc-if value="{{ isModal }}" hint-placeholder-val="{{ false }}">
+    <div style="position:fixed;inset:0;background:rgba(10,25,20,.45);display:flex;align-items:center;justify-content:center;padding:12px;z-index:5">
+      <div role="dialog" aria-label="{{ mTitle }}" style="background:#fff;border-radius:16px;padding:20px;width:100%;max-width:420px;max-height:90vh;overflow:auto;box-sizing:border-box;display:flex;flex-direction:column;gap:12px">
+        <h2 style="margin:0;font-size:19px">{{ mTitle }}</h2>
+        <sc-for list="{{ mLines }}" as="l" hint-placeholder-count="0">
+          <div style="display:flex;justify-content:space-between;gap:12px;border-bottom:1px solid #eef1f0;padding-bottom:6px"><span style="color:#5a6964">{{ l.k }}</span><b style="text-align:right">{{ l.v }}</b></div>
+        </sc-for>
+        <div style="display:flex;flex-wrap:wrap;gap:6px">
+          <sc-for list="{{ mPicks }}" as="p" hint-placeholder-count="0">
+            <button onClick="{{ p.pick }}" style="border:1px solid #cfd8d5;border-radius:10px;padding:0 12px;background:{{ p.bg }};color:{{ p.color }}">{{ p.label }}</button>
+          </sc-for>
+        </div>
+        <sc-for list="{{ mFields }}" as="f" hint-placeholder-count="0">
+          <label style="display:flex;flex-direction:column;gap:4px;font-size:13px;color:#5a6964">{{ f.label }}<input value="{{ f.value }}" onChange="{{ f.change }}" style="height:44px;border:1px solid #cfd8d5;border-radius:10px;padding:0 12px"></label>
+        </sc-for>
+        <sc-if value="{{ mError }}" hint-placeholder-val="{{ false }}"><div style="color:#b42318">{{ mError }}</div></sc-if>
+        <sc-for list="{{ mButtons }}" as="b" hint-placeholder-count="0">
+          <button onClick="{{ b.run }}" style="border:1px solid #0f6b56;border-radius:12px;background:{{ b.bg }};color:{{ b.color }};font-weight:600">{{ b.label }}</button>
+        </sc-for>
+      </div>
+    </div>
+  </sc-if>
+</div>
+</template>
+<script>
+// Мини-движок макета: подставляет {{…}}, повторяет sc-for и показывает sc-if из шаблона.
+class DCLogic {
+  constructor(props) { this.props = props; }
+  setState(patch) { Object.assign(this.state, patch); draw(); }
+}
+
+class Component extends DCLogic {
+  constructor(props) {
+    super(props);
+    let seed = 7;
+    const rnd = (a, b) => { seed = (seed * 16807) % 2147483647; return a + (seed % (b - a + 1)); };
+    const names = ['Молоко 1 л','Хлеб белый','Батон нарезной','Кефир 0,5 л','Сметана 20%','Масло 200 г','Сахар 1 кг','Мука 2 кг','Рис 1 кг','Сок яблочный','Лимонад 1,5 л','Пряники 400 г','Печенье овсяное','Творог 9%','Йогурт клубничный','Чай чёрный 100 г'];
+    this.goods = names.map((name, i) => { const buy = rnd(20, 180); return { id: i, name, buy, price: Math.round(buy * (1.15 + rnd(0, 20) / 100)), qty: i % 4 === 1 ? rnd(1, 6) : rnd(12, 90), code: '470' + rnd(1000000, 9999999) }; });
+    this.days = Array.from({ length: 14 }, () => rnd(14000, 42000));
+    const whom = ['Оптовый склад «Ала-Тоо»','ОсОО «Сүт»','Азамат','Гүлнара','Пекарня №3','Бакыт','Нурлан','—'];
+    const kinds = ['Чек','Чек','Чек','Приход','Чек','Возврат','Перемещение','Списание','Чек','Приход','Чек','Инвентаризация'];
+    this.docs = kinds.map((k, i) => ({ a: k + ' № ' + (1047 - i), b: (22 - Math.floor(i / 3)) + ' декабря, ' + [18, 14, 10][i % 3] + ':' + rnd(10, 59), c: k === 'Приход' ? whom[rnd(0, 1)] : whom[rnd(2, 7)], d: i % 5 === 4 ? 'В долг' : 'Проведён', e: this.money(k === 'Приход' ? rnd(8000, 34000) : rnd(80, 2400)) }));
+    const debts = [['Азамат','Покупатель'],['Гүлнара','Покупатель'],['Бакыт','Покупатель'],['Нурлан','Покупатель'],['ОсОО «Сүт»','Поставщик'],['Пекарня №3','Поставщик']].map(([name, kind]) => { const total = rnd(15, 90) * 100, paid = rnd(1, 9) * 100; return { name, kind, total, paid }; });
+    const staff = [['Айбек','Владелец',12],['Назира','Кассир',38],['Эрмек','Кладовщик',0],['Данияр','Кассир',0]].map(([name, role, checks], i) => ({ name, role, checks, phone: '+996 700 00 00 0' + (i + 1), blocked: i === 3 }));
+    this.state = { screen: 'home', cart: {}, query: '', toast: '', filter: 0, modal: null, form: {}, error: '', goods: this.goods, docs: this.docs, debts, staff, today: this.days[13], checks: 50, no: 1048 };
+  }
+  money(n) { return Math.round(n).toLocaleString('ru-RU') + ' с'; }
+  open(modal, form = {}) { this.setState({ modal, form, error: '', toast: '' }); }
+  close(toast = '') { this.setState({ modal: null, error: '', toast }); }
+  addDoc(a, c, sum, status = 'Проведён') { return [{ a, b: 'сегодня, только что', c, d: status, e: this.money(sum) }, ...this.state.docs]; }
+  sell(how, buyer) {
+    const { cart, goods, no, today, checks } = this.state;
+    const lines = goods.filter((x) => cart[x.id]).map((x) => ({ ...x, n: cart[x.id] }));
+    const sum = lines.reduce((t, x) => t + x.n * x.price, 0);
+    const debts = this.state.debts.map((d) => d.name === buyer ? { ...d, total: d.total + sum } : d);
+    this.setState({ cart: {}, debts, no: no + 1, today: today + sum, checks: checks + 1,
+      goods: goods.map((x) => cart[x.id] ? { ...x, qty: x.qty - cart[x.id] } : x),
+      docs: this.addDoc('Чек № ' + no, buyer || '—', sum, buyer ? 'В долг' : 'Проведён'),
+      modal: { type: 'receipt', no, sum, how, buyer, lines } });
+  }
+  // Что показывает общее окно.
+  modalView() {
+    const { modal, form, goods, debts, staff } = this.state;
+    const v = { isModal: !!modal, mTitle: '', mLines: [], mPicks: [], mFields: [], mButtons: [], mError: this.state.error };
+    if (!modal) return v;
+    const set = (k, val) => this.setState({ form: { ...this.state.form, [k]: val }, error: '' });
+    const field = (k, label) => ({ label, value: form[k] ?? '', change: (e) => set(k, e.target.value) });
+    const pick = (k, val, label) => ({ label, pick: () => set(k, val), bg: form[k] === val ? '#0f6b56' : '#fff', color: form[k] === val ? '#fff' : '#17211e' });
+    const main = (label, run) => ({ label, run, bg: '#0f6b56', color: '#fff' });
+    const other = (label, run = () => this.close()) => ({ label, run, bg: '#fff', color: '#0f6b56' });
+    const line = (k, val) => ({ k, v: val });
+    const fail = (error) => this.setState({ error });
+    const num = (k) => Number(String(form[k] || '').replace(',', '.'));
+    const t = modal.type;
+    if (t === 'receipt') {
+      v.mTitle = 'Чек № ' + modal.no + ' пробит';
+      v.mLines = [...modal.lines.map((x) => line(x.name + ' × ' + x.n, this.money(x.n * x.price))), line('ИТОГО', this.money(modal.sum)), line('Оплата', modal.how), ...(modal.buyer ? [line('Покупатель', modal.buyer)] : [])];
+      v.mButtons = [main('Новый чек', () => this.close()), other('Печать', () => this.close('В макете печать не работает.'))];
+    }
+    if (t === 'buyer') {
+      v.mTitle = 'Кому в долг?';
+      v.mPicks = debts.filter((d) => d.kind === 'Покупатель').map((d) => pick('who', d.name, d.name));
+      v.mButtons = [main('Записать в долг', () => form.who ? this.sell('в долг', form.who) : fail('Выберите покупателя.')), other('Отмена')];
+    }
+    if (t === 'product') {
+      const x = goods[modal.id];
+      v.mTitle = x.name;
+      v.mLines = [line('Штрихкод', x.code), line('Закупка', this.money(x.buy)), line('Продажа', this.money(x.price)), line('Наценка', Math.round((x.price / x.buy - 1) * 100) + '%'), line('Остаток', x.qty + ' шт'), line('Товара на сумму', this.money(x.qty * x.buy))];
+      v.mButtons = [main('Оприходовать', () => this.open({ type: 'income' }, { id: x.id, price: x.buy })), other('Закрыть')];
+    }
+    if (t === 'newProduct') {
+      v.mTitle = 'Новый товар';
+      v.mFields = [field('name', 'Название'), field('code', 'Штрихкод'), field('buy', 'Цена закупки'), field('price', 'Цена продажи')];
+      v.mButtons = [main('Добавить', () => { if (!String(form.name || '').trim() || !(num('price') > 0)) return fail('Нужны название и цена продажи.'); this.setState({ goods: [...goods, { id: goods.length, name: form.name, code: form.code || '—', buy: num('buy') || 0, price: num('price'), qty: 0 }] }); this.close('Товар добавлен.'); }), other('Отмена')];
+    }
+    if (t === 'income') {
+      v.mTitle = 'Приход товара';
+      v.mPicks = goods.map((x) => pick('id', x.id, x.name));
+      v.mFields = [field('qty', 'Количество'), field('price', 'Цена закупки за штуку')];
+      v.mButtons = [main('Провести', () => { if (form.id === undefined || !(num('qty') > 0) || !(num('price') > 0)) return fail('Выберите товар, количество и цену.'); this.setState({ goods: goods.map((x) => x.id === form.id ? { ...x, qty: x.qty + num('qty'), buy: num('price') } : x), docs: this.addDoc('Приход № ' + (200 + this.state.docs.length), 'Поставщик', num('qty') * num('price')) }); this.close('Приход проведён, остаток обновлён.'); }), other('Отмена')];
+    }
+    if (t === 'doc') {
+      const d = modal.doc;
+      v.mTitle = d.a; v.mLines = [line('Дата', d.b), line('Контрагент', d.c), line('Статус', d.d), line('Сумма', d.e)];
+      v.mButtons = [other('Закрыть')];
+    }
+    if (t === 'debt') {
+      const d = debts.find((x) => x.name === modal.name);
+      const left = d.total - d.paid;
+      v.mTitle = d.name; v.mLines = [line(d.kind === 'Покупатель' ? 'Должен нам' : 'Мы должны', this.money(left)), line('Всего брали в долг', this.money(d.total)), line('Уже оплачено', this.money(d.paid))];
+      v.mFields = [field('sum', 'Сумма оплаты, сом')];
+      v.mButtons = [main('Принять оплату', () => { const sum = num('sum'); if (!(sum > 0) || sum > left) return fail('Введите сумму не больше долга.'); this.setState({ debts: debts.map((x) => x === d ? { ...x, paid: x.paid + sum } : x) }); this.close('Оплата ' + this.money(sum) + ' записана.'); }), other('Закрыть')];
+    }
+    if (t === 'person') {
+      const p = staff.find((x) => x.name === modal.name);
+      v.mTitle = p.name; v.mLines = [line('Роль', p.role), line('Телефон', p.phone), line('Чеков сегодня', String(p.checks)), line('Доступ', p.blocked ? 'Заблокирован' : 'Открыт')];
+      v.mButtons = [...(p.role === 'Владелец' ? [] : [main(p.blocked ? 'Разблокировать' : 'Заблокировать', () => { this.setState({ staff: staff.map((x) => x === p ? { ...x, blocked: !x.blocked } : x) }); this.close(p.name + (p.blocked ? ': доступ открыт.' : ': доступ закрыт.')); })]), other('Закрыть')];
+    }
+    if (t === 'newPerson') {
+      v.mTitle = 'Новый сотрудник';
+      v.mFields = [field('name', 'Имя'), field('phone', 'Телефон')];
+      v.mPicks = ['Кассир', 'Кладовщик'].map((r) => pick('role', r, r));
+      v.mButtons = [main('Добавить', () => { const name = String(form.name || '').trim(); if (!name || !form.role || staff.some((x) => x.name === name)) return fail('Введите новое имя и выберите роль.'); this.setState({ staff: [...staff, { name, role: form.role, phone: form.phone || '—', checks: 0, blocked: false }] }); this.close('Сотрудник добавлен.'); }), other('Отмена')];
+    }
+    return v;
+  }
+  renderVals() {
+    const { screen, cart, query, toast, filter, goods: g, docs, debts, staff, today, checks, no } = this.state;
+    const titles = { home: 'Главная', kassa: 'Касса', goods: 'Товары и остатки', docs: 'Документы', debts: 'Долги', reports: 'Прибыль по товарам', staff: 'Сотрудники' };
+    const go = (k) => this.setState({ screen: k, toast: '', query: '', filter: 0 });
+    const menu = Object.keys(titles).map((k) => ({ label: k === 'goods' ? 'Товары' : k === 'reports' ? 'Отчёты' : titles[k], bg: k === screen ? '#2a5a4c' : 'transparent', color: k === screen ? '#fff' : '#c5d8d2', go: () => go(k) }));
+    const income = () => this.open({ type: 'income' });
+    const acts = { home: [['Открыть кассу', () => go('kassa')], ['+ Приход', income]], goods: [['+ Товар', () => this.open({ type: 'newProduct' })], ['+ Приход', income]], docs: [['+ Приход', income]], debts: [], staff: [['+ Сотрудник', () => this.open({ type: 'newPerson' })]], reports: [], kassa: [['Очистить чек', () => this.setState({ cart: {}, toast: '' })]] }[screen];
+    const actions = acts.map(([label, run], i) => ({ label, run, bg: i ? '#fff' : '#0f6b56', color: i ? '#0f6b56' : '#fff' }));
+    const chipNames = { goods: ['Все', 'Заканчиваются'], kassa: ['Все', 'Молочное', 'Выпечка', 'Напитки'], docs: ['Все', 'Чек', 'Приход', 'Возврат'], debts: ['Все', 'Покупатель', 'Поставщик'], reports: ['Сегодня', 'Неделя', 'Месяц'] }[screen] || [];
+    const chips = chipNames.map((label, i) => ({ label: screen === 'debts' && i ? ['Нам должны', 'Мы должны'][i - 1] : label, pick: () => this.setState({ filter: i }), bg: i === filter ? '#17211e' : '#fff', color: i === filter ? '#fff' : '#17211e' }));
+    const q = query.trim().toLowerCase();
+    const found = (x) => (x.name + ' ' + x.code).toLowerCase().includes(q);
+    const groups = [null, /Молоко|Кефир|Сметана|Масло|Творог|Йогурт/, /Хлеб|Батон|Пряники|Печенье/, /Сок|Лимонад|Чай/];
+    const sold = (x) => (5 + (x.id * 13) % 40) * (screen === 'reports' ? [1, 6, 24][filter] : 1);
+    const byProfit = [...g].sort((a, b) => sold(b) * (b.price - b.buy) - sold(a) * (a.price - a.buy));
+    let head = ['', '', '', '', ''], rows = [];
+    if (screen === 'goods') { head = ['Товар','Штрихкод','Закупка','Продажа','Остаток']; rows = g.filter((x) => found(x) && (!filter || x.qty < 10)).map((x) => ({ a: x.name, b: x.code, c: this.money(x.buy), d: this.money(x.price), e: x.qty + ' шт', color: x.qty < 10 ? '#b42318' : '#17211e', open: () => this.open({ type: 'product', id: x.id }) })); }
+    if (screen === 'docs') { head = ['Документ','Дата','Контрагент','Статус','Сумма']; rows = docs.filter((x) => !filter || x.a.startsWith(chipNames[filter])).map((x) => ({ ...x, color: '#17211e', open: () => this.open({ type: 'doc', doc: x }) })); }
+    if (screen === 'debts') { head = ['Кто','Вид','Всего в долг','Оплачено','Остаток долга']; rows = debts.filter((x) => !filter || x.kind === chipNames[filter]).map((x) => ({ a: x.name, b: x.kind, c: this.money(x.total), d: this.money(x.paid), e: this.money(x.total - x.paid), color: x.kind === 'Покупатель' ? '#0f6b56' : '#b42318', open: () => this.open({ type: 'debt', name: x.name }) })); }
+    if (screen === 'reports') { head = ['Товар','Продано','Выручка','Себестоимость','Прибыль']; rows = byProfit.map((x) => ({ a: x.name, b: sold(x) + ' шт', c: this.money(sold(x) * x.price), d: this.money(sold(x) * x.buy), e: this.money(sold(x) * (x.price - x.buy)), color: '#0f6b56', open: () => this.open({ type: 'product', id: x.id }) })); }
+    if (screen === 'staff') { head = ['Имя','Телефон','Роль','Чеков сегодня','Доступ']; rows = staff.map((x) => ({ a: x.name, b: x.phone, c: x.role, d: String(x.checks), e: x.blocked ? 'Заблокирован' : 'Открыт', color: x.blocked ? '#b42318' : '#0f6b56', open: () => this.open({ type: 'person', name: x.name }) })); }
+    const change = (id, step) => () => { const n = (this.state.cart[id] || 0) + step; if (n > g[id].qty) return this.setState({ toast: 'На складе только ' + g[id].qty + ' шт: ' + g[id].name }); const next = { ...this.state.cart, [id]: n }; if (n <= 0) delete next[id]; this.setState({ cart: next, toast: '' }); };
+    const lines = g.filter((x) => cart[x.id]).map((x) => ({ ...x, n: cart[x.id] }));
+    const sum = lines.reduce((t, x) => t + x.n * x.price, 0);
+    const pay = (how) => () => sum ? this.sell(how) : this.setState({ toast: 'Сначала добавьте товар в чек.' });
+    const max = Math.max(...this.days, today);
+    const best = byProfit.slice(0, 5).map((x) => ({ name: x.name, value: sold(x) * (x.price - x.buy) }));
+    const owed = (kind) => debts.filter((d) => d.kind === kind).reduce((t, d) => t + d.total - d.paid, 0);
+    return {
+      ...this.modalView(), menu, actions, toast, title: titles[screen], chips, hasChips: chips.length > 0,
+      hasSearch: screen === 'goods' || screen === 'kassa', query, search: (e) => this.setState({ query: e.target.value }),
+      isHome: screen === 'home', isKassa: screen === 'kassa', isTable: !['home','kassa'].includes(screen),
+      stats: [
+        { label: 'Выручка сегодня', value: this.money(today), note: checks + ' чеков', color: '#17211e' },
+        { label: 'Прибыль сегодня', value: this.money(today * 0.19), note: 'с учётом себестоимости', color: '#0f6b56' },
+        { label: 'Нам должны', value: this.money(owed('Покупатель')), note: '4 покупателя', color: '#17211e' },
+        { label: 'Мы должны', value: this.money(owed('Поставщик')), note: '2 поставщика', color: '#b42318' },
+      ],
+      bars: [...this.days.slice(0, 13), today].map((v, i) => ({ h: Math.round(v / max * 100) + '%', bg: i === 13 ? '#0f6b56' : '#a9cfc3', tip: this.money(v) })),
+      low: g.filter((x) => x.qty < 10).map((x) => ({ name: x.name, qty: x.qty + ' шт' })),
+      top: best.map((x) => ({ name: x.name, sum: this.money(x.value), w: Math.round(x.value / best[0].value * 100) + '%' })),
+      recent: docs.slice(0, 5),
+      tiles: g.filter((x) => found(x) && (!filter || (screen === 'kassa' && groups[filter].test(x.name)))).map((x) => ({ name: x.name, price: this.money(x.price), qty: x.qty + ' шт', add: change(x.id, 1) })),
+      checkNo: no,
+      cart: lines.map((x) => ({ name: x.name, n: x.n, price: this.money(x.price) + ' за шт', sum: this.money(x.n * x.price), plus: change(x.id, 1), minus: change(x.id, -1) })),
+      empty: !lines.length, total: this.money(sum),
+      payCash: pay('наличными'), payCard: pay('картой / QR'), payDebt: () => sum ? this.open({ type: 'buyer' }) : this.setState({ toast: 'Сначала добавьте товар в чек.' }),
+      h1: head[0], h2: head[1], h3: head[2], h4: head[3], h5: head[4], rows,
+    };
+  }
+}
+
+const app = new Component({});
+const root = document.getElementById('root');
+const template = document.getElementById('template');
+const get = (scope, path) => path.trim().split('.').reduce((o, k) => o?.[k], scope);
+const whole = /^\{\{([^}]*)\}\}$/;
+const fill = (text, scope) => text.replace(/\{\{([^}]*)\}\}/g, (_, p) => get(scope, p) ?? '');
+function build(node, scope, into) {
+  if (node.nodeType === Node.TEXT_NODE) return into.append(fill(node.textContent, scope));
+  if (node.nodeType !== Node.ELEMENT_NODE) return;
+  const tag = node.localName;
+  const value = (name) => get(scope, node.getAttribute(name).match(whole)[1]);
+  if (tag === 'sc-if') {
+    if (value('value')) node.childNodes.forEach((c) => build(c, scope, into));
+    return;
+  }
+  if (tag === 'sc-for') {
+    (value('list') || []).forEach((item) =>
+      node.childNodes.forEach((c) => build(c, { ...scope, [node.getAttribute('as')]: item }, into)));
+    return;
+  }
+  const el = document.createElementNS(node.namespaceURI, tag);
+  for (const { name, value: text } of node.attributes) {
+    if (name === 'onclick' || name === 'onchange') {
+      const handler = get(scope, text.match(whole)[1]);
+      if (handler) el.addEventListener(name === 'onclick' ? 'click' : 'input', handler);
+    } else if (name !== 'value' && !name.startsWith('hint-')) el.setAttribute(name, fill(text, scope));
+  }
+  node.childNodes.forEach((c) => build(c, scope, el));
+  if (node.hasAttribute('value')) el.value = fill(node.getAttribute('value'), scope);
+  into.append(el);
+}
+// Перерисовка не должна сбивать курсор в поле и прокрутку меню и окна.
+function draw() {
+  const inputs = [...root.querySelectorAll('input')];
+  const focus = inputs.indexOf(document.activeElement);
+  const caret = focus < 0 ? null : document.activeElement.selectionStart;
+  const menu = root.querySelector('nav')?.scrollLeft || 0;
+  const dialog = root.querySelector('[role=dialog]')?.scrollTop || 0;
+  const next = document.createDocumentFragment();
+  const scope = app.renderVals();
+  template.content.childNodes.forEach((c) => build(c, scope, next));
+  root.replaceChildren(next);
+  root.querySelector('nav').scrollLeft = menu;
+  const box = root.querySelector('[role=dialog]');
+  if (box) box.scrollTop = dialog;
+  const input = root.querySelectorAll('input')[focus];
+  if (input) { input.focus({ preventScroll: true }); input.setSelectionRange(caret, caret); }
+}
+draw();
+</script>
+</body>
+</html>

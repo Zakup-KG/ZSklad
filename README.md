@@ -59,3 +59,8 @@ cd server
 | `server/pb_hooks/` | проведение документов, остатки, себестоимость |
 | `server/pb_public/` | интерфейс |
 | `server/tests/smoke.mjs` | проверка на чистой базе: `node tests/smoke.mjs` |
+
+## Макет
+
+`index.html` и `mockups/mvp.html` — макет без базы данных и список MVP на согласование. Открываются в браузере
+или через GitHub Pages (Settings → Pages → Deploy from a branch → `main`, `/ (root)`).
