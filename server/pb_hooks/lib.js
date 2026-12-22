@@ -21,12 +21,19 @@ function create(app, collection, data) {
   return record;
 }
 
+// bcrypt учитывает не больше 71 байта.
+function checkPassword(password) {
+  const text = String(password || "");
+  if (text.length < 8) fail("Пароль: не короче 8 символов.");
+  if (encodeURIComponent(text).replace(/%../g, "_").length > 71) fail("Пароль слишком длинный.");
+  return text;
+}
+
 function createUser(app, data) {
   const phone = String(data.phone || "").replace(/[\s()-]/g, "");
-  const password = String(data.password || "");
+  const password = checkPassword(data.password);
   if (!String(data.name || "").trim()) fail("Укажите имя.");
   if (!/^\+?[0-9]{9,15}$/.test(phone)) fail("Проверьте номер телефона.");
-  if (password.length < 8) fail("Пароль: не короче 8 символов.");
   if (all(app, "users", "phone = {:phone}", { phone: phone }).length) fail("Этот номер уже зарегистрирован.");
   const user = new Record(app.findCollectionByNameOrId("users"));
   user.set("name", String(data.name).trim());
@@ -212,4 +219,4 @@ function cancelDocument(app, orgId, id) {
 }
 
 module.exports = { fail, own, create, all, round, createUser, saveDocument, postDocument, cancelDocument,
-  checkDebtor, balance };
+  checkDebtor, balance, checkPassword };

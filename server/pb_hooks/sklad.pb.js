@@ -146,3 +146,26 @@ onRecordUpdateRequest((e) => {
   }
   e.next();
 }, "counterparties");
+
+// ---------- Пароли ----------
+// Новый пароль завершает все прежние входы этого пользователя.
+routerAdd("POST", "/api/sklad/password", (e) => {
+  const lib = require(`${__hooks}/lib.js`);
+  const body = e.requestInfo().body;
+  const user = e.app.findRecordById("users", e.auth.id);
+  if (!user.validatePassword(String(body.old || ""))) lib.fail("Старый пароль неверный.");
+  user.setPassword(lib.checkPassword(body.password));
+  e.app.save(user);
+  return e.json(200, { ok: true });
+}, $apis.requireAuth("users"));
+
+// Владелец задаёт новый пароль сотруднику своей организации.
+routerAdd("POST", "/api/sklad/staff/{id}/password", (e) => {
+  const lib = require(`${__hooks}/lib.js`);
+  if (e.auth.getString("role") !== "owner") throw new ForbiddenError("Только для владельца.");
+  const user = lib.own(e.app, "users", e.request.pathValue("id"), e.auth.getString("org"), "Сотрудник не найден.");
+  if (user.getString("role") !== "staff") lib.fail("Свой пароль меняйте в разделе «Пароль».");
+  user.setPassword(lib.checkPassword(e.requestInfo().body.password));
+  e.app.save(user);
+  return e.json(200, { ok: true });
+}, $apis.requireAuth("users"));

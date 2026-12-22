@@ -83,14 +83,15 @@ const pages = {
 async function render() {
   if (!pb.authStore.isValid) return authScreen(false);
   const [name, id] = location.hash.slice(1).split("/");
-  const page = pages[name] ? name : "kassa";
+  const page = pages[name] ? name : name === "password" ? "" : "kassa";
   root.innerHTML = `<nav><b>Zakup Склад</b>${Object.entries(pages)
     .map(([key, [title]]) => `<a href="#${key}"${key === page ? ' class="on"' : ""}>${title}</a>`).join("")}
-    <span class="space"></span><a href="#" id="exit">Выйти</a></nav><main><div class="muted">Загрузка…</div></main>`;
+    <span class="space"></span><a href="#password"${name === "password" ? ' class="on"' : ""}>Пароль</a><a href="#" id="exit">Выйти</a></nav><main><div class="muted">Загрузка…</div></main>`;
   root.querySelector("#exit").onclick = (e) => { e.preventDefault(); pb.authStore.clear(); cart = []; location.hash = ""; render(); };
   const main = root.querySelector("main");
   try {
-    if (page === "docs" && id) await docPage(main, id);
+    if (!page) passwordPage(main);
+    else if (page === "docs" && id) await docPage(main, id);
     else if (page === "products" && id === "import") await importPage(main);
     else if (page === "debts" && id) await debtPage(main, id);
     else await pages[page][1](main);
@@ -685,14 +686,47 @@ async function reportPage(main) {
   draw();
 }
 
+function passwordPage(main) {
+  const attrs = 'type="password" required';
+  main.innerHTML = `<h1>Сменить пароль</h1><form class="card auth">
+    ${field("Старый пароль", "old", "", attrs + ' autocomplete="current-password"')}
+    ${field("Новый пароль", "password", "", attrs + ' minlength="8" autocomplete="new-password"')}
+    ${field("Новый пароль ещё раз", "repeat", "", attrs + ' minlength="8" autocomplete="new-password"')}
+    <div class="error"></div><p id="done"></p><button>Сменить</button></form>`;
+  const form = main.querySelector("form");
+  onSubmit(form, async (v) => {
+    main.querySelector("#done").textContent = "";
+    if (v.password !== v.repeat) throw new Error("Новые пароли не совпадают.");
+    const { phone } = pb.authStore.record;
+    await pb.send("/api/sklad/password", { method: "POST", body: { old: v.old, password: v.password } });
+    // Прежний вход больше не действует, входим заново с новым паролем.
+    pb.authStore.clear();
+    await pb.collection("users").authWithPassword(phone, v.password);
+    form.reset();
+    main.querySelector("#done").textContent = "Пароль изменён. На других устройствах нужно войти заново.";
+  });
+}
+
 async function staffPage(main) {
   const users = await list("users", { sort: "name" });
+  const staff = users.filter((u) => u.role === "staff");
   main.innerHTML = `<h1>Сотрудники</h1>${owner() ? `<form class="card"><div class="row">${field("Имя", "name", "", "required")}
     ${field("Телефон", "phone", "+996", "required")}${field("Пароль", "password", "", 'type="password" minlength="8" required')}</div>
     <div class="error"></div><button>Добавить</button></form>` : ""}
     ${table("<th>Имя</th><th>Телефон</th><th>Роль</th>", users.map((u) =>
-      `<tr><td>${esc(u.name)}</td><td>${esc(u.phone)}</td><td>${u.role === "owner" ? "Владелец" : "Сотрудник"}</td></tr>`), "Пока пусто.")}`;
-  const form = main.querySelector("form");
+      `<tr><td>${esc(u.name)}</td><td>${esc(u.phone)}</td><td>${u.role === "owner" ? "Владелец" : "Сотрудник"}</td></tr>`), "Пока пусто.")}
+    ${owner() && staff.length ? `<form class="card" id="reset"><h1>Сотрудник забыл пароль</h1><div class="row">
+      <label>Сотрудник<select name="id">${options(staff)}</select></label>
+      ${field("Новый пароль", "password", "", 'type="password" minlength="8" required autocomplete="new-password"')}</div>
+      <div class="error"></div><p id="done"></p><button class="alt">Задать новый пароль</button></form>` : ""}`;
+  const reset = main.querySelector("#reset");
+  if (reset) onSubmit(reset, async (v) => {
+    reset.querySelector("#done").textContent = "";
+    await pb.send(`/api/sklad/staff/${v.id}/password`, { method: "POST", body: { password: v.password } });
+    reset.elements.password.value = "";
+    reset.querySelector("#done").textContent = "Готово. Передайте сотруднику новый пароль.";
+  });
+  const form = main.querySelector("form:not(#reset)");
   if (form) onSubmit(form, async (v) => {
     await pb.send("/api/sklad/staff", { method: "POST", body: v });
     await staffPage(main);

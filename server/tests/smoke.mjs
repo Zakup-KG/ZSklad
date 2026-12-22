@@ -196,5 +196,24 @@ await api("POST", "/api/sklad/shift/close", { closing_cash: 30 }, a.token);
 check("оплату из закрытой смены не удалить",
   (await api("DELETE", `/api/sklad/payments/${through.data.id}`, null, a.token)).status === 400);
 
+// ---------- пароли ----------
+const login = (identity, password) => api("POST", "/api/collections/users/auth-with-password", { identity, password });
+const staffId = staff.data.record.id;
+const change = (token, old, password) => api("POST", "/api/sklad/password", { old, password }, token);
+check("неверный старый пароль", (await change(staff.data.token, "wrong-pass", "newpassword1")).status === 400);
+check("короткий новый пароль", (await change(staff.data.token, "password123", "123")).status === 400);
+check("сотрудник сменил пароль", (await change(staff.data.token, "password123", "newpassword1")).status === 200);
+check("старый пароль не подходит", (await login(staffPhone, "password123")).status === 400);
+const relogin = await login(staffPhone, "newpassword1");
+check("вход с новым паролем", relogin.status === 200, relogin);
+check("прежний вход не действует", (await change(staff.data.token, "newpassword1", "newpassword2")).status === 401);
+const set = (id, token, password = "resetpass1") => api("POST", `/api/sklad/staff/${id}/password`, { password }, token);
+check("сотрудник не задаёт чужой пароль", (await set(staffId, relogin.data.token)).status === 403);
+check("чужой владелец не задаёт пароль", (await set(staffId, b.token)).status === 400);
+const ownerId = (await list("users", a.token)).find((u) => u.role === "owner").id;
+check("пароль владельца так не задать", (await set(ownerId, a.token)).status === 400);
+check("владелец задал пароль сотруднику", (await set(staffId, a.token)).status === 200);
+check("сотрудник входит с ним", (await login(staffPhone, "resetpass1")).status === 200);
+
 console.log(failed ? `Ошибок: ${failed}` : "Всё в порядке");
 process.exit(failed ? 1 : 0);
