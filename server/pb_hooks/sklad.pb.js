@@ -169,3 +169,25 @@ routerAdd("POST", "/api/sklad/staff/{id}/password", (e) => {
   e.app.save(user);
   return e.json(200, { ok: true });
 }, $apis.requireAuth("users"));
+
+// ---------- Блокировка сотрудников ----------
+routerAdd("POST", "/api/sklad/staff/{id}/block", (e) => {
+  const lib = require(`${__hooks}/lib.js`);
+  if (e.auth.getString("role") !== "owner") throw new ForbiddenError("Только для владельца.");
+  const user = lib.own(e.app, "users", e.request.pathValue("id"), e.auth.getString("org"), "Сотрудник не найден.");
+  if (user.getString("role") !== "staff") lib.fail("Владельца заблокировать нельзя.");
+  const blocked = e.requestInfo().body.blocked === true;
+  user.set("blocked", blocked);
+  if (blocked) user.refreshTokenKey(); // завершить все входы
+  e.app.save(user);
+  return e.json(200, { ok: true });
+}, $apis.requireAuth("users"));
+
+routerAdd("POST", "/api/sklad/shifts/{id}/close", (e) => {
+  const kassa = require(`${__hooks}/kassa.js`);
+  if (e.auth.getString("role") !== "owner") throw new ForbiddenError("Только для владельца.");
+  const body = e.requestInfo().body;
+  let shift;
+  e.app.runInTransaction((tx) => { shift = kassa.closeOther(tx, e.auth, e.request.pathValue("id"), body); });
+  return e.json(200, shift);
+}, $apis.requireAuth("users"));

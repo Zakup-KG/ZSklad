@@ -215,5 +215,25 @@ check("пароль владельца так не задать", (await set(own
 check("владелец задал пароль сотруднику", (await set(staffId, a.token)).status === 200);
 check("сотрудник входит с ним", (await login(staffPhone, "resetpass1")).status === 200);
 
+// ---------- блокировка ----------
+const worker = (await login(staffPhone, "resetpass1")).data.token;
+await api("POST", "/api/sklad/shift/open", { warehouse: wh.id, opening_cash: 40 }, worker);
+const left = (await list("shifts", a.token)).find((s) => s.status === "open" && s.cashier === staffId);
+const block = (id, token, blocked = true) => api("POST", `/api/sklad/staff/${id}/block`, { blocked }, token);
+check("сотрудник не блокирует", (await block(staffId, worker)).status === 403);
+check("чужой владелец не блокирует", (await block(staffId, b.token)).status === 400);
+check("владельца не заблокировать", (await block(ownerId, a.token)).status === 400);
+check("сотрудник заблокирован", (await block(staffId, a.token)).status === 200);
+check("заблокированный не входит", (await login(staffPhone, "resetpass1")).status >= 400);
+check("прежний вход закрыт", (await api("GET", "/api/sklad/shift", null, worker)).status === 401);
+check("новый пароль не снимает блокировку",
+  (await set(staffId, a.token, "another-pass1")).status === 200 && (await login(staffPhone, "another-pass1")).status >= 400);
+const closeIt = (token) => api("POST", `/api/sklad/shifts/${left.id}/close`, { closing_cash: 40 }, token);
+check("чужой владелец не закроет смену", (await closeIt(b.token)).status === 400);
+const shut = await closeIt(a.token);
+check("владелец закрыл смену заблокированного", shut.status === 200 && shut.data.expected_cash === 40, shut);
+check("разблокирован и входит", (await block(staffId, a.token, false)).status === 200 &&
+  (await login(staffPhone, "another-pass1")).status === 200);
+
 console.log(failed ? `Ошибок: ${failed}` : "Всё в порядке");
 process.exit(failed ? 1 : 0);

@@ -48,7 +48,17 @@ function open(app, user, body) {
 }
 
 function close(app, user, body) {
-  const shift = needShift(app, user);
+  return closeShift(app, needShift(app, user), body);
+}
+
+// Владелец закрывает чужую смену, например заблокированного сотрудника.
+function closeOther(app, owner, id, body) {
+  const shift = own(app, "shifts", id, owner.getString("org"), "Смена не найдена.");
+  if (shift.getString("status") !== "open") fail("Смена уже закрыта.");
+  return closeShift(app, shift, body);
+}
+
+function closeShift(app, shift, body) {
   if (body.closing_cash === "" || body.closing_cash === undefined) fail("Посчитайте деньги в кассе.");
   const t = totals(app, shift);
   shift.set("closing_cash", money(body.closing_cash, "Неверная сумма в кассе."));
@@ -211,4 +221,4 @@ function removePayment(app, user, id) {
   app.delete(payment);
 }
 
-module.exports = { openShift, totals, open, close, sell, giveBack, pay, removePayment };
+module.exports = { openShift, totals, open, close, closeOther, sell, giveBack, pay, removePayment };

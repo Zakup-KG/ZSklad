@@ -68,7 +68,14 @@ function authScreen(register) {
   onSubmit(root.querySelector("form"), async (v) => {
     const phone = v.phone.replace(/[\s()-]/g, "");
     if (register) await pb.send("/api/sklad/register", { method: "POST", body: { ...v, phone } });
-    await pb.collection("users").authWithPassword(phone, v.password);
+    try {
+      await pb.collection("users").authWithPassword(phone, v.password);
+    } catch (error) {
+      if (error.status === 400 || error.status === 403) {
+        throw new Error("Неверный телефон или пароль, либо доступ закрыт владельцем.");
+      }
+      throw error;
+    }
     render();
   });
 }
@@ -90,6 +97,8 @@ async function render() {
   root.querySelector("#exit").onclick = (e) => { e.preventDefault(); pb.authStore.clear(); cart = []; location.hash = ""; render(); };
   const main = root.querySelector("main");
   try {
+    // Заблокированный или сменивший пароль на другом устройстве сразу попадает на экран входа.
+    await pb.send("/api/sklad/shift", {});
     if (!page) passwordPage(main);
     else if (page === "docs" && id) await docPage(main, id);
     else if (page === "products" && id === "import") await importPage(main);
@@ -708,13 +717,25 @@ function passwordPage(main) {
 }
 
 async function staffPage(main) {
-  const users = await list("users", { sort: "name" });
+  const [users, shifts] = await Promise.all([
+    list("users", { sort: "name" }),
+    owner() ? list("shifts", { filter: "status = 'open'", expand: "cashier,warehouse" }) : [],
+  ]);
   const staff = users.filter((u) => u.role === "staff");
+  const others = shifts.filter((s) => s.cashier !== pb.authStore.record.id);
   main.innerHTML = `<h1>Сотрудники</h1>${owner() ? `<form class="card"><div class="row">${field("Имя", "name", "", "required")}
     ${field("Телефон", "phone", "+996", "required")}${field("Пароль", "password", "", 'type="password" minlength="8" required')}</div>
     <div class="error"></div><button>Добавить</button></form>` : ""}
-    ${table("<th>Имя</th><th>Телефон</th><th>Роль</th>", users.map((u) =>
-      `<tr><td>${esc(u.name)}</td><td>${esc(u.phone)}</td><td>${u.role === "owner" ? "Владелец" : "Сотрудник"}</td></tr>`), "Пока пусто.")}
+    ${table("<th>Имя</th><th>Телефон</th><th>Роль</th><th></th>", users.map((u) =>
+      `<tr><td>${esc(u.name)}${u.blocked ? ' <span class="low">(заблокирован)</span>' : ""}</td><td>${esc(u.phone)}</td>
+      <td>${u.role === "owner" ? "Владелец" : "Сотрудник"}</td>
+      <td>${owner() && u.role === "staff" ? `<button type="button" class="${u.blocked ? "alt" : "bad"}" data-block="${u.id}">
+        ${u.blocked ? "Разблокировать" : "Заблокировать"}</button>` : ""}</td></tr>`), "Пока пусто.")}
+    <p class="error" id="listerror"></p>
+    ${others.map((s) => `<form class="card" data-shift="${s.id}"><p>Открыта смена: <b>${esc(s.expand?.cashier?.name)}</b>,
+      ${esc(s.expand?.warehouse?.name)}, с ${new Date(s.created).toLocaleString("ru-RU")}</p>
+      <div class="row">${field("Посчитано наличных в кассе", "closing_cash", "", 'type="number" min="0" step="0.01" required')}</div>
+      <div class="error"></div><button class="alt">Закрыть эту смену</button></form>`).join("")}
     ${owner() && staff.length ? `<form class="card" id="reset"><h1>Сотрудник забыл пароль</h1><div class="row">
       <label>Сотрудник<select name="id">${options(staff)}</select></label>
       ${field("Новый пароль", "password", "", 'type="password" minlength="8" required autocomplete="new-password"')}</div>
@@ -726,7 +747,20 @@ async function staffPage(main) {
     reset.elements.password.value = "";
     reset.querySelector("#done").textContent = "Готово. Передайте сотруднику новый пароль.";
   });
-  const form = main.querySelector("form:not(#reset)");
+  main.querySelectorAll("[data-block]").forEach((button) => (button.onclick = () => {
+    const user = users.find((u) => u.id === button.dataset.block);
+    if (!user.blocked && !confirm(`Заблокировать: ${user.name}? Вход закроется на всех устройствах.`)) return;
+    run(main, async () => {
+      await pb.send(`/api/sklad/staff/${user.id}/block`, { method: "POST", body: { blocked: !user.blocked } });
+      await staffPage(main);
+    });
+  }));
+  main.querySelectorAll("form[data-shift]").forEach((shiftForm) => onSubmit(shiftForm, async (v) => {
+    if (!confirm("Закрыть смену сотрудника?")) return;
+    await pb.send(`/api/sklad/shifts/${shiftForm.dataset.shift}/close`, { method: "POST", body: v });
+    await staffPage(main);
+  }));
+  const form = main.querySelector("form:not(#reset):not([data-shift])");
   if (form) onSubmit(form, async (v) => {
     await pb.send("/api/sklad/staff", { method: "POST", body: v });
     await staffPage(main);
