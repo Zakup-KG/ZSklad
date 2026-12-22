@@ -200,6 +200,17 @@ class Component extends DCLogic {
       goods: goods.map((x) => cart[x.id] ? { ...x, qty: x.qty - cart[x.id] } : x),
       docs: this.addDoc('Чек № ' + no, buyer || '—', sum, buyer ? 'В долг' : 'Проведён'),
       modal: { type: 'receipt', no, sum, how, buyer, lines } });
+    // lines хранит остаток до продажи: по нему видно списание.
+  }
+  // Код со сканера: в кассе добавляет товар, в товарах открывает карточку, незнакомый код — новый товар.
+  scan(code) {
+    const { goods, screen, cart } = this.state;
+    const x = goods.find((g) => g.code === code);
+    if (!x) return this.setState({ modal: { type: 'newProduct' }, form: { code }, error: '', toast: '', query: '' });
+    if (screen === 'goods') return this.setState({ modal: { type: 'product', id: x.id }, form: {}, error: '', query: '' });
+    const n = (cart[x.id] || 0) + 1;
+    this.setState({ screen: 'kassa', query: '', filter: 0, cart: n > x.qty ? cart : { ...cart, [x.id]: n },
+      toast: n > x.qty ? 'На складе только ' + x.qty + ' шт: ' + x.name : 'Отсканировано: ' + x.name });
   }
   // Что показывает общее окно.
   modalView() {
@@ -217,7 +228,7 @@ class Component extends DCLogic {
     const t = modal.type;
     if (t === 'receipt') {
       v.mTitle = 'Чек № ' + modal.no + ' пробит';
-      v.mLines = [...modal.lines.map((x) => line(x.name + ' × ' + x.n, this.money(x.n * x.price))), line('ИТОГО', this.money(modal.sum)), line('Оплата', modal.how), ...(modal.buyer ? [line('Покупатель', modal.buyer)] : [])];
+      v.mLines = [...modal.lines.map((x) => line(x.name + ' × ' + x.n, this.money(x.n * x.price))), line('ИТОГО', this.money(modal.sum)), line('Оплата', modal.how), ...(modal.buyer ? [line('Покупатель', modal.buyer)] : []), ...modal.lines.map((x) => line('Списано: ' + x.name, x.qty + ' → ' + (x.qty - x.n) + ' шт'))];
       v.mButtons = [main('Новый чек', () => this.close()), other('Печать', () => this.close('В макете печать не работает.'))];
     }
     if (t === 'buyer') {
@@ -233,8 +244,8 @@ class Component extends DCLogic {
     }
     if (t === 'newProduct') {
       v.mTitle = 'Новый товар';
-      v.mFields = [field('name', 'Название'), field('code', 'Штрихкод'), field('buy', 'Цена закупки'), field('price', 'Цена продажи')];
-      v.mButtons = [main('Добавить', () => { if (!String(form.name || '').trim() || !(num('price') > 0)) return fail('Нужны название и цена продажи.'); this.setState({ goods: [...goods, { id: goods.length, name: form.name, code: form.code || '—', buy: num('buy') || 0, price: num('price'), qty: 0 }] }); this.close('Товар добавлен.'); }), other('Отмена')];
+      v.mFields = [field('name', 'Название'), field('code', 'Штрихкод'), field('buy', 'Цена закупки'), field('price', 'Цена продажи'), field('qty', 'Количество на складе')];
+      v.mButtons = [main('Добавить', () => { if (!String(form.name || '').trim() || !(num('price') > 0)) return fail('Нужны название и цена продажи.'); this.setState({ goods: [...goods, { id: goods.length, name: form.name, code: form.code || '—', buy: num('buy') || 0, price: num('price'), qty: num('qty') || 0 }] }); this.close('Товар добавлен.'); }), other('Отмена')];
     }
     if (t === 'income') {
       v.mTitle = 'Приход товара';
@@ -273,7 +284,7 @@ class Component extends DCLogic {
     const go = (k) => this.setState({ screen: k, toast: '', query: '', filter: 0 });
     const menu = Object.keys(titles).map((k) => ({ label: k === 'goods' ? 'Товары' : k === 'reports' ? 'Отчёты' : titles[k], bg: k === screen ? '#2a5a4c' : 'transparent', color: k === screen ? '#fff' : '#c5d8d2', go: () => go(k) }));
     const income = () => this.open({ type: 'income' });
-    const acts = { home: [['Открыть кассу', () => go('kassa')], ['+ Приход', income]], goods: [['+ Товар', () => this.open({ type: 'newProduct' })], ['+ Приход', income]], docs: [['+ Приход', income]], debts: [], staff: [['+ Сотрудник', () => this.open({ type: 'newPerson' })]], reports: [], kassa: [['Очистить чек', () => this.setState({ cart: {}, toast: '' })]] }[screen];
+    const acts = { home: [['Открыть кассу', () => go('kassa')], ['+ Приход', income]], goods: [['+ Товар', () => this.open({ type: 'newProduct' })], ['+ Приход', income]], docs: [['+ Приход', income]], debts: [], staff: [['+ Сотрудник', () => this.open({ type: 'newPerson' })]], reports: [], kassa: [['Скан (демо)', () => { const have = this.state.goods.filter((x) => x.qty > (this.state.cart[x.id] || 0)); this.scan(have[Math.floor(Math.random() * have.length)].code); }], ['Очистить чек', () => this.setState({ cart: {}, toast: '' })]] }[screen];
     const actions = acts.map(([label, run], i) => ({ label, run, bg: i ? '#fff' : '#0f6b56', color: i ? '#0f6b56' : '#fff' }));
     const chipNames = { goods: ['Все', 'Заканчиваются'], kassa: ['Все', 'Молочное', 'Выпечка', 'Напитки'], docs: ['Все', 'Чек', 'Приход', 'Возврат'], debts: ['Все', 'Покупатель', 'Поставщик'], reports: ['Сегодня', 'Неделя', 'Месяц'] }[screen] || [];
     const chips = chipNames.map((label, i) => ({ label: screen === 'debts' && i ? ['Нам должны', 'Мы должны'][i - 1] : label, pick: () => this.setState({ filter: i }), bg: i === filter ? '#17211e' : '#fff', color: i === filter ? '#fff' : '#17211e' }));
@@ -320,6 +331,19 @@ class Component extends DCLogic {
 }
 
 const app = new Component({});
+// Сканер штрихкодов работает как клавиатура: быстро набирает цифры и жмёт Enter.
+let code = '', last = 0;
+document.addEventListener('keydown', (e) => {
+  if (app.state.modal) return;
+  const now = Date.now();
+  if (now - last > 80) code = '';
+  last = now;
+  if (/^[0-9]$/.test(e.key)) code += e.key;
+  else if (e.key === 'Enter') {
+    if (code.length >= 6) { e.preventDefault(); app.scan(code); }
+    code = '';
+  }
+});
 const root = document.getElementById('root');
 const template = document.getElementById('template');
 const get = (scope, path) => path.trim().split('.').reduce((o, k) => o?.[k], scope);
