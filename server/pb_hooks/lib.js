@@ -38,6 +38,23 @@ function createUser(app, data) {
   return user;
 }
 
+// В долг можно только приход от поставщика и продажу покупателю.
+function checkDebtor(app, orgId, type, counterparty) {
+  if (type !== "receipt" && type !== "sale") fail("В долг можно оформить только приход или продажу.");
+  if (!counterparty) fail(type === "receipt" ? "Для долга выберите поставщика." : "Для долга выберите покупателя.");
+  const kind = own(app, "counterparties", counterparty, orgId, "Контрагент не найден.").getString("kind");
+  if (kind !== (type === "receipt" ? "supplier" : "customer")) fail("Этот контрагент не подходит для такого долга.");
+}
+
+// Сколько должен покупатель нам (или мы поставщику). Минус — переплата.
+function balance(app, counterparty) {
+  let sum = 0;
+  all(app, "documents", "counterparty = {:id} && status = 'posted' && debt != 0", { id: counterparty })
+    .forEach((doc) => { sum += doc.getFloat("debt"); });
+  all(app, "payments", "counterparty = {:id}", { id: counterparty }).forEach((p) => { sum -= p.getFloat("amount"); });
+  return round(sum, 2);
+}
+
 // Создать или изменить черновик вместе со строками. Возвращает документ.
 function saveDocument(app, user, body) {
   const orgId = user.getString("org");
@@ -88,6 +105,10 @@ function saveDocument(app, user, body) {
     lines.push({ product: product.id, qty: qty, price: price });
   }
   doc.set("total", round(total, 2));
+  const debt = body.debt_all ? round(total, 2) : round(Number(body.debt || 0), 2);
+  if (!isFinite(debt) || debt < 0 || debt > round(total, 2)) fail("Долг не может быть больше суммы документа.");
+  if (debt > 0) checkDebtor(app, orgId, type, doc.getString("counterparty"));
+  doc.set("debt", debt);
   app.save(doc);
 
   all(app, "document_lines", "document = {:id}", { id: doc.id }).forEach((r) => app.delete(r));
@@ -141,6 +162,8 @@ function postDocument(app, orgId, id) {
   if (doc.getString("status") !== "draft") fail("Документ уже проведён.");
   const lines = all(app, "document_lines", "document = {:id}", { id: doc.id });
   if (!lines.length) fail("Добавьте хотя бы один товар.");
+  // Вид контрагента мог измениться, пока документ был черновиком.
+  if (doc.getFloat("debt") > 0) checkDebtor(app, orgId, doc.getString("type"), doc.getString("counterparty"));
   const last = app.findRecordsByFilter("documents", "org = {:org}", "-seq", 1, 0, { org: orgId });
   const seq = (last.length ? last[0].getInt("seq") : 0) + 1;
   const type = doc.getString("type");
@@ -188,4 +211,5 @@ function cancelDocument(app, orgId, id) {
   return doc;
 }
 
-module.exports = { fail, own, create, all, round, createUser, saveDocument, postDocument, cancelDocument };
+module.exports = { fail, own, create, all, round, createUser, saveDocument, postDocument, cancelDocument,
+  checkDebtor, balance };

@@ -10,14 +10,24 @@ function needShift(app, user) {
 }
 
 function totals(app, shift) {
-  const t = { count: 0, sale_cash: 0, sale_card: 0, return_cash: 0, return_card: 0 };
+  const t = {
+    count: 0, sale_cash: 0, sale_card: 0, return_cash: 0, return_card: 0, sale_debt: 0, debt_in: 0, paid_out: 0,
+  };
   all(app, "documents", "shift = {:id} && status = 'posted'", { id: shift.id }).forEach((doc) => {
     const type = doc.getString("type");
-    if (type === "sale") t.count++;
+    if (type === "sale") {
+      t.count++;
+      t.sale_debt = round(t.sale_debt + doc.getFloat("debt"), 2);
+    }
     t[type + "_cash"] = round(t[type + "_cash"] + doc.getFloat("pay_cash"), 2);
     t[type + "_card"] = round(t[type + "_card"] + doc.getFloat("pay_card"), 2);
   });
-  t.expected_cash = round(shift.getFloat("opening_cash") + t.sale_cash - t.return_cash, 2);
+  // Наличные оплаты долгов, прошедшие через кассу этой смены.
+  all(app, "payments", "shift = {:id} && method = 'cash'", { id: shift.id }).forEach((p) => {
+    const field = p.getString("kind") === "customer" ? "debt_in" : "paid_out";
+    t[field] = round(t[field] + p.getFloat("amount"), 2);
+  });
+  t.expected_cash = round(shift.getFloat("opening_cash") + t.sale_cash - t.return_cash + t.debt_in - t.paid_out, 2);
   return t;
 }
 
@@ -100,11 +110,15 @@ function sell(app, user, body) {
   });
   const card = money(body.pay_card, "Неверная сумма оплаты картой.");
   if (card > total) fail("Картой нельзя оплатить больше суммы чека.");
-  const cash = round(total - card, 2);
+  const debt = money(body.debt, "Неверная сумма долга.");
+  if (debt > round(total - card, 2)) fail("Долг и оплата картой больше суммы чека.");
+  const customer = debt > 0 ? String(body.counterparty || "") : "";
+  if (debt > 0) lib.checkDebtor(app, user.getString("org"), "sale", customer);
+  const cash = round(total - card - debt, 2);
   const received = body.received === "" || body.received === undefined ? cash : money(body.received, "Неверная сумма.");
   if (received < cash) fail("Получено меньше, чем нужно.");
   return document(app, user, shift, body, "sale",
-    { total: total, pay_cash: cash, pay_card: card, received: received }, lines);
+    { total: total, pay_cash: cash, pay_card: card, received: received, debt: debt, counterparty: customer }, lines);
 }
 
 // Возврат по чеку: не больше проданного, по цене из чека.
@@ -121,7 +135,11 @@ function giveBack(app, user, saleId, body) {
     left[line.getString("product")] = line.getFloat("qty");
     prices[line.getString("product")] = line.getFloat("price");
   });
+  let written = 0; // уже списано из долга
+  let refunded = 0; // уже отдано деньгами
   all(app, "documents", "source = {:id}", { id: sale.id }).forEach((doc) => {
+    written = round(written - doc.getFloat("debt"), 2);
+    refunded = round(refunded + doc.getFloat("pay_cash") + doc.getFloat("pay_card"), 2);
     all(app, "document_lines", "document = {:id}", { id: doc.id }).forEach((line) => {
       const p = line.getString("product");
       left[p] = round(left[p] - line.getFloat("qty"), 3);
@@ -135,10 +153,62 @@ function giveBack(app, user, saleId, body) {
     total = round(total + round(wanted[id] * prices[id], 2), 2);
     return { product: id, qty: wanted[id], price: prices[id] };
   });
-  const card = body.method === "card";
-  if (!card && total > totals(app, shift).expected_cash) fail("В кассе не хватает наличных для возврата.");
-  return document(app, user, shift, body, "return",
-    { total: total, source: sale.id, pay_cash: card ? 0 : total, pay_card: card ? total : 0 }, lines);
+  const data = { total: total, source: sale.id, pay_cash: 0, pay_card: 0, debt: 0 };
+  const debtLeft = round(sale.getFloat("debt") - written, 2);
+  if (body.method === "debt") {
+    if (total > debtLeft) fail("По этому чеку в долг осталось только " + debtLeft + " сом.");
+    data.debt = -total;
+    data.counterparty = sale.getString("counterparty");
+  } else {
+    // Деньгами отдаём только то, что покупатель уже заплатил: сразу или погасив долг.
+    let paid = round(sale.getFloat("pay_cash") + sale.getFloat("pay_card"), 2);
+    if (debtLeft > 0) {
+      const owed = Math.max(0, lib.balance(app, sale.getString("counterparty")));
+      paid = round(paid + Math.max(0, debtLeft - owed), 2);
+    }
+    if (total > round(paid - refunded, 2)) fail("Эта сумма не оплачена. Спишите её из долга покупателя.");
+    if (body.method === "card") data.pay_card = total;
+    else {
+      if (total > totals(app, shift).expected_cash) fail("В кассе не хватает наличных для возврата.");
+      data.pay_cash = total;
+    }
+  }
+  return document(app, user, shift, body, "return", data, lines);
 }
 
-module.exports = { openShift, totals, open, close, sell, giveBack };
+// Оплата долга: покупатель платит нам или мы поставщику.
+function pay(app, user, body) {
+  const orgId = user.getString("org");
+  const uid = String(body.uid || "");
+  if (!uid) fail("Нет идентификатора оплаты.");
+  const repeat = all(app, "payments", "org = {:org} && uid = {:uid}", { org: orgId, uid: uid })[0];
+  if (repeat) return repeat;
+  const who = own(app, "counterparties", body.counterparty, orgId, "Контрагент не найден.");
+  const amount = money(body.amount, "Неверная сумма оплаты.");
+  if (!(amount > 0)) fail("Укажите сумму оплаты.");
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(String(body.date || ""))) fail("Укажите дату.");
+  const method = body.method === "card" ? "card" : "cash";
+  let shift = "";
+  if (body.through_shift && method === "cash") {
+    const open = needShift(app, user);
+    if (who.getString("kind") === "supplier" && amount > totals(app, open).expected_cash) {
+      fail("В кассе не хватает наличных.");
+    }
+    shift = open.id;
+  }
+  return create(app, "payments", {
+    org: orgId, counterparty: who.id, kind: who.getString("kind"), method: method, amount: amount, shift: shift,
+    author: user.id, uid: uid, note: String(body.note || ""), date: body.date + " 00:00:00.000Z",
+  });
+}
+
+function removePayment(app, user, id) {
+  const payment = own(app, "payments", id, user.getString("org"), "Оплата не найдена.");
+  const shift = payment.getString("shift");
+  if (shift && app.findRecordById("shifts", shift).getString("status") === "closed") {
+    fail("Оплата входит в закрытую смену, удалить её нельзя.");
+  }
+  app.delete(payment);
+}
+
+module.exports = { openShift, totals, open, close, sell, giveBack, pay, removePayment };

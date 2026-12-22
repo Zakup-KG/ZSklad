@@ -110,3 +110,39 @@ routerAdd("POST", "/api/sklad/import", (e) => {
   e.app.runInTransaction((tx) => { result = importer.run(tx, e.auth, body); });
   return e.json(200, result);
 }, $apis.requireAuth("users"));
+
+// ---------- Долги ----------
+routerAdd("POST", "/api/sklad/payments", (e) => {
+  const kassa = require(`${__hooks}/kassa.js`);
+  const body = e.requestInfo().body;
+  let id = "";
+  e.app.runInTransaction((tx) => { id = kassa.pay(tx, e.auth, body).id; });
+  return e.json(200, { id: id });
+}, $apis.requireAuth("users"));
+
+routerAdd("DELETE", "/api/sklad/payments/{id}", (e) => {
+  const kassa = require(`${__hooks}/kassa.js`);
+  if (e.auth.getString("role") !== "owner") throw new ForbiddenError("Удалить оплату может только владелец.");
+  e.app.runInTransaction((tx) => { kassa.removePayment(tx, e.auth, e.request.pathValue("id")); });
+  return e.json(200, { ok: true });
+}, $apis.requireAuth("users"));
+
+// Контрагента с историей нельзя удалить или сделать из покупателя поставщиком: долги потеряют смысл.
+onRecordDeleteRequest((e) => {
+  const used = (collection) => e.app.findRecordsByFilter(collection, "counterparty = {:id}", "", 1, 0,
+    { id: e.record.id }).length;
+  if (used("documents") || used("payments")) {
+    throw new BadRequestError("У этого контрагента есть документы или оплаты, удалить его нельзя.");
+  }
+  e.next();
+}, "counterparties");
+onRecordUpdateRequest((e) => {
+  if (e.record.getString("kind") !== e.record.original().getString("kind")) {
+    const used = (collection) => e.app.findRecordsByFilter(collection, "counterparty = {:id}", "", 1, 0,
+      { id: e.record.id }).length;
+    if (used("documents") || used("payments")) {
+      throw new BadRequestError("У этого контрагента есть документы или оплаты, вид менять нельзя.");
+    }
+  }
+  e.next();
+}, "counterparties");

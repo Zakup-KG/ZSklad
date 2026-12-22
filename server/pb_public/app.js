@@ -74,7 +74,8 @@ function authScreen(register) {
 }
 
 const pages = {
-  kassa: ["Касса", kassaPage], stock: ["Остатки", stockPage], docs: ["Документы", docsPage], products: ["Товары", productsPage],
+  kassa: ["Касса", kassaPage], stock: ["Остатки", stockPage], docs: ["Документы", docsPage], debts: ["Долги", debtsPage],
+  products: ["Товары", productsPage],
   partners: ["Контрагенты", partnersPage], warehouses: ["Склады", warehousesPage], report: ["Прибыль", reportPage],
   staff: ["Сотрудники", staffPage],
 };
@@ -91,6 +92,7 @@ async function render() {
   try {
     if (page === "docs" && id) await docPage(main, id);
     else if (page === "products" && id === "import") await importPage(main);
+    else if (page === "debts" && id) await debtPage(main, id);
     else await pages[page][1](main);
   } catch (error) {
     if (error.status === 401) { pb.authStore.clear(); return render(); }
@@ -108,8 +110,9 @@ const findProduct = (products, text) => {
 };
 
 async function kassaPage(main) {
-  const [state, products, warehouses, shifts] = await Promise.all([
+  const [state, products, warehouses, customers, shifts] = await Promise.all([
     pb.send("/api/sklad/shift", {}), list("products", { sort: "name" }), list("warehouses", { sort: "name" }),
+    list("counterparties", { sort: "name", filter: "kind = 'customer'" }),
     pb.collection("shifts").getList(1, 10, { filter: "status = 'closed'", sort: "-created", expand: "cashier,warehouse" }),
   ]);
   const history = shifts.items.length ? `<h1>Закрытые смены</h1>${table(
@@ -148,12 +151,17 @@ async function kassaPage(main) {
       <p class="total">Итого: <span id="total"></span> сом</p>
       <div class="row">${field("Картой / QR", "pay_card", "", 'type="number" min="0" step="0.01"')}
         ${field("Получено наличными", "received", "", 'type="number" min="0" step="0.01" placeholder="без сдачи"')}</div>
+      <div class="row">${field("В долг", "debt", "", 'type="number" min="0" step="0.01"')}
+        <label>Покупатель<select name="counterparty">${options(customers, "", "—")}</select></label>
+        <button type="button" class="alt" id="newcustomer">+ Покупатель</button></div>
       <p id="change"></p><div class="error"></div>
       <div class="row"><button>Пробить чек</button><button type="button" class="alt" id="allcard">Всё картой / QR</button>
+        <button type="button" class="alt" id="alldebt">Всё в долг</button>
         <button type="button" class="alt" id="clear">Очистить</button></div>
     </form>
     <div class="card">Чеков: <b>${t.count}</b> · наличными ${money(t.sale_cash)} · картой ${money(t.sale_card)}
-      · возвраты ${money(t.return_cash + t.return_card)} · <b>в кассе должно быть ${money(t.expected_cash)} сом</b></div>
+      · возвраты ${money(t.return_cash + t.return_card)} · в долг ${money(t.sale_debt)}
+      · долги вернули наличными ${money(t.debt_in)} · выдано поставщикам ${money(t.paid_out)} · <b>в кассе должно быть ${money(t.expected_cash)} сом</b></div>
     ${table(`<th>Чек смены</th><th>Время</th><th class="n">Сумма</th>`, checks.map((d) =>
       `<tr data-id="${d.id}"><td>${d.type === "return" ? "Возврат" : "Чек"} № ${d.number}</td>
       <td>${new Date(d.created).toLocaleTimeString("ru-RU")}</td><td class="n">${money(d.type === "return" ? -d.total : d.total)}</td></tr>`), "Чеков пока нет.")}
@@ -167,7 +175,7 @@ async function kassaPage(main) {
   const sums = () => {
     main.querySelector("#total").textContent = money(total());
     const received = form.elements.received.value;
-    const change = cents(Number(received) - (total() - Number(form.elements.pay_card.value)));
+    const change = cents(Number(received) - (total() - Number(form.elements.pay_card.value) - Number(form.elements.debt.value)));
     main.querySelector("#change").innerHTML = received === "" ? "" : change < 0
       ? `<span class="low">Не хватает ${money(-change)} сом</span>` : `<b>Сдача: ${money(change)} сом</b>`;
   };
@@ -215,8 +223,23 @@ async function kassaPage(main) {
   main.querySelector("#clear").onclick = () => { cart = []; form.reset(); draw(); };
   main.querySelector("#allcard").onclick = () => {
     form.elements.pay_card.value = total();
-    form.elements.received.value = "";
+    form.elements.debt.value = form.elements.received.value = "";
     sums();
+  };
+  main.querySelector("#alldebt").onclick = () => {
+    form.elements.debt.value = total();
+    form.elements.pay_card.value = form.elements.received.value = "";
+    sums();
+  };
+  main.querySelector("#newcustomer").onclick = () => {
+    const name = prompt("Имя покупателя")?.trim();
+    if (!name) return;
+    const phone = prompt("Телефон (можно пропустить)")?.trim() || "";
+    run(form, async () => {
+      const created = await pb.collection("counterparties")
+        .create({ name, phone, kind: "customer", org: pb.authStore.record.org });
+      form.elements.counterparty.add(new Option(created.name, created.id, true, true));
+    });
   };
   onSubmit(form, async (v) => {
     const { id } = await pb.send("/api/sklad/checks", { method: "POST", body: { ...v, uid, date: today(), lines: cart } });
@@ -234,10 +257,11 @@ async function kassaPage(main) {
 
 // Чек или возврат: печать и оформление возврата.
 async function checkView(main, doc, lines, products) {
-  const [org, returns, cashier] = await Promise.all([
+  const [org, returns, cashier, customer] = await Promise.all([
     pb.collection("orgs").getOne(pb.authStore.record.org),
     list("documents", { filter: pb.filter("source = {:id}", { id: doc.id }), expand: "document_lines_via_document" }),
     pb.collection("users").getOne(doc.author),
+    doc.counterparty ? pb.collection("counterparties").getOne(doc.counterparty) : null,
   ]);
   const names = new Map(products.map((p) => [p.id, p.name]));
   const isReturn = doc.type === "return";
@@ -249,12 +273,14 @@ async function checkView(main, doc, lines, products) {
 
   main.innerHTML = `<div class="card receipt">
       <h1>${esc(org.name)}</h1>
-      <p>${isReturn ? "Возврат" : "Чек"} № ${doc.number} от ${new Date(doc.created).toLocaleString("ru-RU")}<br>Кассир: ${esc(cashier.name)}</p>
+      <p>${isReturn ? "Возврат" : "Чек"} № ${doc.number} от ${new Date(doc.created).toLocaleString("ru-RU")}<br>Кассир: ${esc(cashier.name)}${customer ? "<br>Покупатель: " + esc(customer.name) : ""}</p>
       <table>${lines.map((l) => `<tr><td>${esc(names.get(l.product))}<br>${num(l.qty)} × ${money(l.price)}</td>
         <td class="n">${money(l.qty * l.price)}</td></tr>`).join("")}
         <tr><th>ИТОГО</th><th class="n">${money(doc.total)}</th></tr>
         ${isReturn ? pay("Возвращено наличными", doc.pay_cash) + pay("Возвращено на карту / QR", doc.pay_card)
-          : pay("Картой / QR", doc.pay_card) + pay("Наличными", doc.received) + pay("Сдача", cents(doc.received - doc.pay_cash))}
+            + pay("Списано из долга", -doc.debt)
+          : pay("Картой / QR", doc.pay_card) + pay("Наличными", doc.received) + pay("Сдача", cents(doc.received - doc.pay_cash))
+            + pay("В долг", doc.debt)}
       </table>
       <p>Товарный чек, не фискальный.</p>
     </div>
@@ -262,7 +288,7 @@ async function checkView(main, doc, lines, products) {
     ${left.length ? `<form class="card noprint"><h1>Возврат</h1>
       ${left.map((l) => `<label>${esc(names.get(l.product))} (можно ${num(l.left)})
         <input type="number" min="0" max="${l.left}" step="0.001" data-product="${l.product}" placeholder="0"></label>`).join("")}
-      <label>Вернуть деньги<select name="method"><option value="cash">Наличными</option><option value="card">На карту / QR</option></select></label>
+      <label>Вернуть деньги<select name="method">${doc.debt > 0 ? '<option value="debt">Списать из долга</option>' : ""}<option value="cash">Наличными</option><option value="card">На карту / QR</option></select></label>
       <div class="error"></div><button class="bad">Оформить возврат</button></form>` : ""}`;
 
   main.querySelector("#print").onclick = () => print();
@@ -278,6 +304,84 @@ async function checkView(main, doc, lines, products) {
       { method: "POST", body: { uid, date: today(), method: v.method, lines: chosen } });
     location.hash = `docs/${id}`;
   });
+}
+
+// Долги: положительный остаток — должны (покупатель нам, мы поставщику), отрицательный — переплата.
+async function debtsPage(main) {
+  const [partners, docs, payments] = await Promise.all([
+    list("counterparties", { sort: "name" }),
+    list("documents", { filter: "status = 'posted' && debt != 0" }), list("payments"),
+  ]);
+  const balances = new Map();
+  const add = (id, value) => balances.set(id, cents((balances.get(id) || 0) + value));
+  docs.forEach((d) => add(d.counterparty, d.debt));
+  payments.forEach((p) => add(p.counterparty, -p.amount));
+  const block = (kind, title) => {
+    const rows = partners.filter((c) => c.kind === kind && balances.has(c.id))
+      .sort((a, b) => balances.get(b.id) - balances.get(a.id));
+    const sum = rows.reduce((s, c) => s + Math.max(0, balances.get(c.id)), 0);
+    return `<h1>${title}: ${money(sum)} сом</h1>${table(`<th>Кто</th><th>Телефон</th><th class="n">Долг</th>`, rows.map((c) => {
+      const value = balances.get(c.id);
+      return `<tr data-id="${c.id}"><td>${esc(c.name)}</td><td>${esc(c.phone)}</td>
+        <td class="n${value > 0 ? " low" : " muted"}">${value < 0 ? "переплата " + money(-value) : money(value)}</td></tr>`;
+    }), "Долгов нет.")}`;
+  };
+  main.innerHTML = block("customer", "Нам должны") + block("supplier", "Мы должны") +
+    `<p class="muted">Долг появляется, когда чек, продажу или приход оформляют «в долг».</p>`;
+  main.querySelectorAll("tr[data-id]").forEach((tr) => (tr.onclick = () => (location.hash = `debts/${tr.dataset.id}`)));
+}
+
+async function debtPage(main, id) {
+  const [who, docs, payments, state] = await Promise.all([
+    pb.collection("counterparties").getOne(id),
+    list("documents", { filter: pb.filter("counterparty = {:id} && status = 'posted' && debt != 0", { id }) }),
+    list("payments", { filter: pb.filter("counterparty = {:id}", { id }) }),
+    pb.send("/api/sklad/shift", {}),
+  ]);
+  const supplier = who.kind === "supplier";
+  const history = [
+    ...docs.map((d) => ({ date: d.date, created: d.created, value: d.debt, doc: d.id,
+      title: `${d.type === "sale" && d.shift ? "Чек" : TYPES[d.type]} № ${d.number}` })),
+    ...payments.map((p) => ({ date: p.date, created: p.created, value: -p.amount, payment: p.id,
+      title: `Оплата ${p.method === "cash" ? "наличными" : "картой / QR"}${p.shift ? " через кассу" : ""}${p.note ? ": " + p.note : ""}` })),
+  ].sort((a, b) => (a.date + a.created).localeCompare(b.date + b.created));
+  let value = 0;
+  const rows = history.map((h) => {
+    value = cents(value + h.value);
+    return `<tr${h.doc ? ` data-id="${h.doc}"` : ""}><td>${day(h.date)}</td><td>${esc(h.title)}</td>
+      <td class="n">${h.value > 0 ? "+" : ""}${money(h.value)}</td><td class="n">${money(value)}</td>
+      <td>${h.payment && owner() ? `<button class="bad" data-payment="${h.payment}">×</button>` : ""}</td></tr>`;
+  }).reverse();
+  const uid = newUid();
+
+  main.innerHTML = `<h1>${esc(who.name)}${who.phone ? " · " + esc(who.phone) : ""}</h1>
+    <div class="card"><p class="total">${value < 0 ? "Переплата " + money(-value) : (supplier ? "Мы должны " : "Должен нам ") + money(value)} сом</p></div>
+    <form class="card"><div class="row">
+      ${field("Сумма оплаты", "amount", value > 0 ? value : "", 'type="number" min="0.01" step="0.01" required')}
+      <label>Как<select name="method"><option value="cash">Наличными</option><option value="card">Картой / QR</option></select></label>
+      ${field("Дата", "date", today(), 'type="date" required')}</div>
+      ${field("Комментарий", "note")}
+      ${state.shift ? `<label><input type="checkbox" name="through_shift" checked> Наличные через кассу моей смены</label>` : ""}
+      <div class="error"></div><button>${supplier ? "Мы заплатили" : "Нам заплатили"}</button></form>
+    <div class="card" hidden></div>
+    ${table(`<th>Дата</th><th>Что</th><th class="n">Сумма</th><th class="n">Долг после</th><th></th>`, rows, "Долгов и оплат не было.")}
+    <button class="alt" id="back">К долгам</button>`;
+
+  onSubmit(main.querySelector("form"), async (v) => {
+    if (Number(v.amount) > Math.max(0, value) && !confirm("Сумма больше долга. Записать переплату?")) return;
+    await pb.send("/api/sklad/payments", { method: "POST",
+      body: { ...v, uid, counterparty: id, through_shift: v.through_shift === "on" } });
+    await debtPage(main, id);
+  });
+  main.querySelectorAll("[data-payment]").forEach((b) => (b.onclick = (e) => {
+    e.stopPropagation();
+    if (confirm("Удалить оплату?")) run(main.querySelector("form"), async () => {
+      await pb.send(`/api/sklad/payments/${b.dataset.payment}`, { method: "DELETE" });
+      await debtPage(main, id);
+    });
+  }));
+  main.querySelectorAll("tr[data-id]").forEach((tr) => (tr.onclick = () => (location.hash = `docs/${tr.dataset.id}`)));
+  main.querySelector("#back").onclick = () => (location.hash = "debts");
 }
 
 async function stockPage(main) {
@@ -439,7 +543,7 @@ async function docsPage(main) {
     ${table(`<th>Документ</th><th>Дата</th><th>Склад</th><th>Контрагент</th><th class="n">Сумма</th>`, docs.map((d) =>
       `<tr data-id="${d.id}"><td>${d.type === "sale" && d.shift ? "Чек" : TYPES[d.type]} № ${d.number}${d.status === "draft" ? ' <span class="muted">(черновик)</span>' : ""}</td>
       <td>${day(d.date)}</td><td>${esc(d.expand?.warehouse?.name)}${d.expand?.to_warehouse ? " → " + esc(d.expand.to_warehouse.name) : ""}</td>
-      <td>${esc(d.expand?.counterparty?.name)}</td><td class="n">${money(d.total)}</td></tr>`), "Документов пока нет.")}`;
+      <td>${esc(d.expand?.counterparty?.name)}</td><td class="n">${money(d.total)}${d.debt > 0 ? `<br><span class="low">в долг ${money(d.debt)}</span>` : ""}</td></tr>`), "Документов пока нет.")}`;
   main.querySelectorAll("button[data-type]").forEach((b) => (b.onclick = () => (location.hash = `docs/new-${b.dataset.type}`)));
   main.querySelectorAll("tr[data-id]").forEach((tr) => (tr.onclick = () => (location.hash = `docs/${tr.dataset.id}`)));
 }
@@ -469,6 +573,8 @@ async function docPage(main, id) {
         ${priced ? `<label>${type === "receipt" ? "Поставщик" : "Покупатель"}<select name="counterparty"${lock}>${options(
           partners.filter((c) => c.kind === (type === "receipt" ? "supplier" : "customer")), doc.counterparty, "—")}</select></label>` : ""}
       </div>
+      ${priced ? `<div class="row">${field("Из них в долг, сом", "debt", doc.debt || "", 'type="number" min="0" step="0.01"' + lock)}
+        ${posted ? "" : '<label><input type="checkbox" name="debt_all"> Вся сумма в долг</label>'}</div>` : ""}
       <label>Комментарий<input name="note" value="${esc(doc.note)}"${lock}></label>
       ${posted ? "" : `<label>Добавить товар (штрихкод или название)<input id="add" list="goods" autocomplete="off"></label>
         <datalist id="goods">${products.filter((p) => !p.archived).map((p) => `<option value="${esc(p.name)}">${esc(p.barcode || p.sku)}</option>`).join("")}</datalist>`}

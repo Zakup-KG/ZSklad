@@ -142,5 +142,59 @@ const started = Date.now();
 const big = await imp(many, { warehouse: bwh.id });
 check(`3000 строк за ${Math.round((Date.now() - started) / 1000)} с`, big.data.created === 3000 && big.data.stocked === 3000, big);
 
+// ---------- долги ----------
+const partner = async (name, kind) => (await api("POST", "/api/collections/counterparties/records",
+  { org: a.org, name, kind }, a.token)).data.id;
+const buyer = await partner("Азамат", "customer");
+const vendor = await partner("Оптовик", "supplier");
+const pay = (counterparty, amount, more = {}) => api("POST", "/api/sklad/payments",
+  { uid: "p" + stamp + ++uid, counterparty, amount, method: "cash", date: "2026-01-13", ...more }, a.token);
+const owed = async (id) => {
+  const d = (await list("documents", a.token)).filter((x) => x.counterparty === id && x.status === "posted");
+  const p = (await list("payments", a.token)).filter((x) => x.counterparty === id);
+  return d.reduce((s, x) => s + (x.debt || 0), 0) - p.reduce((s, x) => s + x.amount, 0);
+};
+const buy = await doc("receipt", 20, 50, { counterparty: vendor, debt: 400 });
+check("приход частично в долг", buy.status === 200 && (await owed(vendor)) === 400, buy);
+check("долг больше суммы не принимается", (await doc("receipt", 1, 50, { counterparty: vendor, debt: 51 })).status === 400);
+check("долг без контрагента не принимается", (await doc("receipt", 1, 50, { debt: 10 })).status === 400);
+check("долг покупателя на приходе не принимается", (await doc("receipt", 1, 50, { counterparty: buyer, debt: 10 })).status === 400);
+
+await api("POST", "/api/sklad/shift/open", { warehouse: wh.id, opening_cash: 100 }, a.token);
+check("в долг без покупателя нельзя", (await sell({ debt: 180 })).status === 400);
+const credit = await sell({ debt: 130, counterparty: buyer });
+const creditDoc = (await api("GET", `/api/collections/documents/records/${credit.data.id}`, null, a.token)).data;
+check("чек частично в долг", creditDoc.pay_cash === 50 && creditDoc.debt === 130 && (await owed(buyer)) === 130, creditDoc);
+const giveBack = (method, qty = 1) => api("POST", `/api/sklad/checks/${credit.data.id}/return`,
+  { uid: "g" + stamp + ++uid, date: "2026-01-13", method, lines: [{ product: p, qty }] }, a.token);
+check("неоплаченное деньгами не вернуть", (await giveBack("cash")).status === 400);
+const through = await pay(buyer, 30, { through_shift: true });
+let t = (await api("GET", "/api/sklad/shift", null, a.token)).data.totals;
+check("покупатель вернул долг в кассу", through.status === 200 && t.debt_in === 30 && t.expected_cash === 180, t);
+check("из кассы не выдать больше, чем есть", (await pay(vendor, 181, { through_shift: true })).status === 400);
+await pay(vendor, 150, { through_shift: true });
+t = (await api("GET", "/api/sklad/shift", null, a.token)).data.totals;
+check("поставщику заплатили из кассы", t.paid_out === 150 && t.expected_cash === 30 && (await owed(vendor)) === 250, t);
+const writeoff = await giveBack("debt");
+check("возврат списывает долг", writeoff.status === 200 && (await owed(buyer)) === 10, writeoff);
+check("списать больше остатка долга по чеку нельзя", (await giveBack("debt")).status === 400);
+await pay(buyer, 10, { method: "card" });
+check("долг погашен", (await owed(buyer)) === 0);
+const paidBack = await giveBack("card");
+check("после оплаты долга деньги вернуть можно", paidBack.status === 200, paidBack);
+
+const gone = await api("DELETE", `/api/collections/counterparties/records/${buyer}`, null, a.token);
+check("контрагента с долгами не удалить", gone.status === 400, gone);
+const turned = await api("PATCH", `/api/collections/counterparties/records/${buyer}`, { kind: "supplier" }, a.token);
+check("вид контрагента с историей не меняется", turned.status === 400, turned);
+check("чужие оплаты не видны", (await list("payments", b.token)).length === 0);
+check("чужому долг не оплатить", (await api("POST", "/api/sklad/payments",
+  { uid: "x" + stamp, counterparty: buyer, amount: 1, date: "2026-01-13" }, b.token)).status === 400);
+check("сотрудник не удаляет оплату",
+  (await api("DELETE", `/api/sklad/payments/${through.data.id}`, null, staff.data.token)).status === 403);
+await api("POST", "/api/sklad/shift/close", { closing_cash: 30 }, a.token);
+check("оплату из закрытой смены не удалить",
+  (await api("DELETE", `/api/sklad/payments/${through.data.id}`, null, a.token)).status === 400);
+
 console.log(failed ? `Ошибок: ${failed}` : "Всё в порядке");
 process.exit(failed ? 1 : 0);
