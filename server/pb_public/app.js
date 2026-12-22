@@ -4,7 +4,9 @@ const pb = new PocketBase(location.origin);
 pb.autoCancellation(false);
 const root = document.getElementById("root");
 
-const TYPES = { receipt: "Приход", sale: "Продажа", writeoff: "Списание", transfer: "Перемещение", inventory: "Инвентаризация" };
+const TYPES = { receipt: "Приход", sale: "Продажа", writeoff: "Списание", transfer: "Перемещение", inventory: "Инвентаризация", return: "Возврат" };
+const NEW_TYPES = ["receipt", "sale", "writeoff", "transfer", "inventory"];
+let cart = []; // чек, который сейчас набирает кассир
 const KINDS = { supplier: "Поставщик", customer: "Покупатель" };
 const esc = (v) => String(v ?? "").replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
 const num = (v) => Number(v || 0).toLocaleString("ru-RU", { maximumFractionDigits: 3 });
@@ -71,7 +73,7 @@ function authScreen(register) {
 }
 
 const pages = {
-  stock: ["Остатки", stockPage], docs: ["Документы", docsPage], products: ["Товары", productsPage],
+  kassa: ["Касса", kassaPage], stock: ["Остатки", stockPage], docs: ["Документы", docsPage], products: ["Товары", productsPage],
   partners: ["Контрагенты", partnersPage], warehouses: ["Склады", warehousesPage], report: ["Прибыль", reportPage],
   staff: ["Сотрудники", staffPage],
 };
@@ -79,11 +81,11 @@ const pages = {
 async function render() {
   if (!pb.authStore.isValid) return authScreen(false);
   const [name, id] = location.hash.slice(1).split("/");
-  const page = pages[name] ? name : "stock";
+  const page = pages[name] ? name : "kassa";
   root.innerHTML = `<nav><b>Zakup Склад</b>${Object.entries(pages)
     .map(([key, [title]]) => `<a href="#${key}"${key === page ? ' class="on"' : ""}>${title}</a>`).join("")}
     <span class="space"></span><a href="#" id="exit">Выйти</a></nav><main><div class="muted">Загрузка…</div></main>`;
-  root.querySelector("#exit").onclick = (e) => { e.preventDefault(); pb.authStore.clear(); location.hash = ""; render(); };
+  root.querySelector("#exit").onclick = (e) => { e.preventDefault(); pb.authStore.clear(); cart = []; location.hash = ""; render(); };
   const main = root.querySelector("main");
   try {
     if (page === "docs" && id) await docPage(main, id);
@@ -92,6 +94,188 @@ async function render() {
     if (error.status === 401) { pb.authStore.clear(); return render(); }
     main.innerHTML = `<div class="card error">${esc(errorText(error))}</div>`;
   }
+}
+
+const newUid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 12);
+const cents = (v) => Math.round(v * 100) / 100;
+
+// Найти товар по штрихкоду, артикулу или названию (сканер вводит код и нажимает Enter).
+const findProduct = (products, text) => {
+  const q = text.trim().toLowerCase();
+  return q && products.find((p) => !p.archived && [p.barcode, p.sku, p.name].some((v) => v && v.toLowerCase() === q));
+};
+
+async function kassaPage(main) {
+  const [state, products, warehouses, shifts] = await Promise.all([
+    pb.send("/api/sklad/shift", {}), list("products", { sort: "name" }), list("warehouses", { sort: "name" }),
+    pb.collection("shifts").getList(1, 10, { filter: "status = 'closed'", sort: "-created", expand: "cashier,warehouse" }),
+  ]);
+  const history = shifts.items.length ? `<h1>Закрытые смены</h1>${table(
+    `<th>Закрыта</th><th>Кассир</th><th>Склад</th><th class="n">Должно быть</th><th class="n">В кассе</th><th class="n">Разница</th>`,
+    shifts.items.map((s) => {
+      const diff = cents(s.closing_cash - s.expected_cash);
+      return `<tr><td>${new Date(s.closed_at).toLocaleString("ru-RU")}</td><td>${esc(s.expand?.cashier?.name)}</td>
+        <td>${esc(s.expand?.warehouse?.name)}</td><td class="n">${money(s.expected_cash)}</td>
+        <td class="n">${money(s.closing_cash)}</td><td class="n${diff < 0 ? " low" : ""}">${money(diff)}</td></tr>`;
+    }), "")}` : "";
+
+  if (!state.shift) {
+    main.innerHTML = `<h1>Касса</h1><form class="card"><div class="row">
+      <label>Склад (магазин)<select name="warehouse" required>${options(warehouses)}</select></label>
+      ${field("Наличные в кассе сейчас", "opening_cash", "0", 'type="number" min="0" step="0.01" required')}</div>
+      <div class="error"></div><button>Открыть смену</button></form>${history}`;
+    onSubmit(main.querySelector("form"), async (v) => {
+      await pb.send("/api/sklad/shift/open", { method: "POST", body: v });
+      cart = [];
+      await kassaPage(main);
+    });
+    return;
+  }
+
+  const t = state.totals;
+  const checks = await list("documents", { filter: pb.filter("shift = {:id}", { id: state.shift.id }), sort: "-created" });
+  const byId = new Map(products.map((p) => [p.id, p]));
+  cart = cart.filter((l) => byId.has(l.product));
+  let uid = newUid();
+
+  main.innerHTML = `<h1>Касса · ${esc(warehouses.find((w) => w.id === state.shift.warehouse)?.name)}</h1>
+    <form class="card" id="sale">
+      <label>Штрихкод или название<input id="add" list="goods" autocomplete="off" autofocus></label>
+      <datalist id="goods">${products.filter((p) => !p.archived).map((p) => `<option value="${esc(p.name)}">${money(p.sale_price)} сом</option>`).join("")}</datalist>
+      <div class="scroll" id="cart"></div>
+      <p class="total">Итого: <span id="total"></span> сом</p>
+      <div class="row">${field("Картой / QR", "pay_card", "", 'type="number" min="0" step="0.01"')}
+        ${field("Получено наличными", "received", "", 'type="number" min="0" step="0.01" placeholder="без сдачи"')}</div>
+      <p id="change"></p><div class="error"></div>
+      <div class="row"><button>Пробить чек</button><button type="button" class="alt" id="allcard">Всё картой / QR</button>
+        <button type="button" class="alt" id="clear">Очистить</button></div>
+    </form>
+    <div class="card">Чеков: <b>${t.count}</b> · наличными ${money(t.sale_cash)} · картой ${money(t.sale_card)}
+      · возвраты ${money(t.return_cash + t.return_card)} · <b>в кассе должно быть ${money(t.expected_cash)} сом</b></div>
+    ${table(`<th>Чек смены</th><th>Время</th><th class="n">Сумма</th>`, checks.map((d) =>
+      `<tr data-id="${d.id}"><td>${d.type === "return" ? "Возврат" : "Чек"} № ${d.number}</td>
+      <td>${new Date(d.created).toLocaleTimeString("ru-RU")}</td><td class="n">${money(d.type === "return" ? -d.total : d.total)}</td></tr>`), "Чеков пока нет.")}
+    <form class="card" id="close"><div class="row">${field("Посчитано наличных в кассе", "closing_cash", "", 'type="number" min="0" step="0.01" required')}</div>
+      <div class="error"></div><button class="alt">Закрыть смену</button></form>${history}`;
+
+  const form = main.querySelector("#sale");
+  const add = main.querySelector("#add");
+  const price = (l) => byId.get(l.product).sale_price;
+  const total = () => cents(cart.reduce((sum, l) => sum + cents(l.qty * price(l)), 0));
+  const sums = () => {
+    main.querySelector("#total").textContent = money(total());
+    const received = form.elements.received.value;
+    const change = cents(Number(received) - (total() - Number(form.elements.pay_card.value)));
+    main.querySelector("#change").innerHTML = received === "" ? "" : change < 0
+      ? `<span class="low">Не хватает ${money(-change)} сом</span>` : `<b>Сдача: ${money(change)} сом</b>`;
+  };
+  const draw = () => {
+    main.querySelector("#cart").innerHTML = cart.length ? `<table><tr><th>Товар</th><th class="n">Цена</th>
+      <th class="n">Кол-во</th><th class="n">Сумма</th><th></th></tr>${cart.map((l, i) => `<tr>
+      <td>${esc(byId.get(l.product).name)}</td><td class="n">${money(price(l))}</td>
+      <td class="n"><input type="number" min="0.001" step="0.001" value="${l.qty}" data-i="${i}" required></td>
+      <td class="n" data-sum="${i}">${money(l.qty * price(l))}</td>
+      <td><button type="button" class="bad" data-remove="${i}">×</button></td></tr>`).join("")}</table>`
+      : '<p class="muted">Отсканируйте товар.</p>';
+    sums();
+  };
+  const addProduct = () => {
+    if (!add.value.trim()) return true;
+    const p = findProduct(products, add.value);
+    if (!p) return false;
+    const line = cart.find((l) => l.product === p.id);
+    if (line) line.qty = Math.round((line.qty + 1) * 1000) / 1000;
+    else cart.push({ product: p.id, qty: 1 });
+    add.value = "";
+    main.querySelector("#sale .error").textContent = "";
+    draw();
+    return true;
+  };
+  add.addEventListener("change", addProduct);
+  add.addEventListener("keydown", (e) => {
+    if (e.key !== "Enter") return;
+    e.preventDefault();
+    if (!addProduct()) main.querySelector("#sale .error").textContent = "Товар не найден.";
+  });
+  form.addEventListener("input", (e) => {
+    const i = e.target.dataset.i;
+    if (i !== undefined) {
+      cart[i].qty = Number(e.target.value);
+      main.querySelector(`[data-sum="${i}"]`).textContent = money(cart[i].qty * price(cart[i]));
+    }
+    sums();
+  });
+  main.querySelector("#cart").addEventListener("click", (e) => {
+    if (e.target.dataset.remove === undefined) return;
+    cart.splice(Number(e.target.dataset.remove), 1);
+    draw();
+  });
+  main.querySelector("#clear").onclick = () => { cart = []; form.reset(); draw(); };
+  main.querySelector("#allcard").onclick = () => {
+    form.elements.pay_card.value = total();
+    form.elements.received.value = "";
+    sums();
+  };
+  onSubmit(form, async (v) => {
+    const { id } = await pb.send("/api/sklad/checks", { method: "POST", body: { ...v, uid, date: today(), lines: cart } });
+    cart = [];
+    location.hash = `docs/${id}`;
+  });
+  onSubmit(main.querySelector("#close"), async (v) => {
+    if (!confirm("Закрыть смену?")) return;
+    await pb.send("/api/sklad/shift/close", { method: "POST", body: v });
+    await kassaPage(main);
+  });
+  main.querySelectorAll("tr[data-id]").forEach((tr) => (tr.onclick = () => (location.hash = `docs/${tr.dataset.id}`)));
+  draw();
+}
+
+// Чек или возврат: печать и оформление возврата.
+async function checkView(main, doc, lines, products) {
+  const [org, returns, cashier] = await Promise.all([
+    pb.collection("orgs").getOne(pb.authStore.record.org),
+    list("documents", { filter: pb.filter("source = {:id}", { id: doc.id }), expand: "document_lines_via_document" }),
+    pb.collection("users").getOne(doc.author),
+  ]);
+  const names = new Map(products.map((p) => [p.id, p.name]));
+  const isReturn = doc.type === "return";
+  const returned = (product) => returns.flatMap((r) => r.expand?.document_lines_via_document || [])
+    .filter((l) => l.product === product).reduce((sum, l) => sum + l.qty, 0);
+  const left = isReturn ? [] : lines.map((l) => ({ ...l, left: Math.round((l.qty - returned(l.product)) * 1000) / 1000 }))
+    .filter((l) => l.left > 0);
+  const pay = (label, value) => (value ? `<tr><td>${label}</td><td class="n">${money(value)}</td></tr>` : "");
+
+  main.innerHTML = `<div class="card receipt">
+      <h1>${esc(org.name)}</h1>
+      <p>${isReturn ? "Возврат" : "Чек"} № ${doc.number} от ${new Date(doc.created).toLocaleString("ru-RU")}<br>Кассир: ${esc(cashier.name)}</p>
+      <table>${lines.map((l) => `<tr><td>${esc(names.get(l.product))}<br>${num(l.qty)} × ${money(l.price)}</td>
+        <td class="n">${money(l.qty * l.price)}</td></tr>`).join("")}
+        <tr><th>ИТОГО</th><th class="n">${money(doc.total)}</th></tr>
+        ${isReturn ? pay("Возвращено наличными", doc.pay_cash) + pay("Возвращено на карту / QR", doc.pay_card)
+          : pay("Картой / QR", doc.pay_card) + pay("Наличными", doc.received) + pay("Сдача", cents(doc.received - doc.pay_cash))}
+      </table>
+      <p>Товарный чек, не фискальный.</p>
+    </div>
+    <div class="row noprint"><button id="print">Печать</button><button class="alt" id="next">К кассе</button></div>
+    ${left.length ? `<form class="card noprint"><h1>Возврат</h1>
+      ${left.map((l) => `<label>${esc(names.get(l.product))} (можно ${num(l.left)})
+        <input type="number" min="0" max="${l.left}" step="0.001" data-product="${l.product}" placeholder="0"></label>`).join("")}
+      <label>Вернуть деньги<select name="method"><option value="cash">Наличными</option><option value="card">На карту / QR</option></select></label>
+      <div class="error"></div><button class="bad">Оформить возврат</button></form>` : ""}`;
+
+  main.querySelector("#print").onclick = () => print();
+  main.querySelector("#next").onclick = () => (location.hash = "kassa");
+  const form = main.querySelector("form");
+  const uid = newUid();
+  if (form) onSubmit(form, async (v) => {
+    const chosen = [...form.querySelectorAll("[data-product]")].filter((i) => Number(i.value) > 0)
+      .map((i) => ({ product: i.dataset.product, qty: Number(i.value) }));
+    if (!chosen.length) throw new Error("Укажите, сколько вернуть.");
+    if (!confirm("Оформить возврат?")) return;
+    const { id } = await pb.send(`/api/sklad/checks/${doc.id}/return`,
+      { method: "POST", body: { uid, date: today(), method: v.method, lines: chosen } });
+    location.hash = `docs/${id}`;
+  });
 }
 
 async function stockPage(main) {
@@ -194,10 +378,10 @@ function warehousesPage(main) {
 
 async function docsPage(main) {
   const docs = await list("documents", { sort: "-date,-created", expand: "warehouse,to_warehouse,counterparty" });
-  main.innerHTML = `<h1>Документы</h1><div class="row">${Object.entries(TYPES)
-    .map(([type, name]) => `<button data-type="${type}">+ ${name}</button>`).join("")}</div>
+  main.innerHTML = `<h1>Документы</h1><div class="row">${NEW_TYPES
+    .map((type) => `<button data-type="${type}">+ ${TYPES[type]}</button>`).join("")}</div>
     ${table(`<th>Документ</th><th>Дата</th><th>Склад</th><th>Контрагент</th><th class="n">Сумма</th>`, docs.map((d) =>
-      `<tr data-id="${d.id}"><td>${TYPES[d.type]} № ${d.number}${d.status === "draft" ? ' <span class="muted">(черновик)</span>' : ""}</td>
+      `<tr data-id="${d.id}"><td>${d.type === "sale" && d.shift ? "Чек" : TYPES[d.type]} № ${d.number}${d.status === "draft" ? ' <span class="muted">(черновик)</span>' : ""}</td>
       <td>${day(d.date)}</td><td>${esc(d.expand?.warehouse?.name)}${d.expand?.to_warehouse ? " → " + esc(d.expand.to_warehouse.name) : ""}</td>
       <td>${esc(d.expand?.counterparty?.name)}</td><td class="n">${money(d.total)}</td></tr>`), "Документов пока нет.")}`;
   main.querySelectorAll("button[data-type]").forEach((b) => (b.onclick = () => (location.hash = `docs/new-${b.dataset.type}`)));
@@ -213,6 +397,7 @@ async function docPage(main, id) {
   ]);
   const type = doc.type;
   if (!TYPES[type]) return (location.hash = "docs");
+  if (doc.shift) return checkView(main, doc, saved, products);
   const posted = doc.status === "posted";
   const priced = type === "receipt" || type === "sale";
   const lines = saved.map((l) => ({ product: l.product, qty: l.qty, price: l.price }));
@@ -308,7 +493,7 @@ async function docPage(main, id) {
 
 async function reportPage(main) {
   const [moves, products] = await Promise.all([
-    list("stock_moves", { filter: "kind = 'sale'", expand: "document" }), list("products"),
+    list("stock_moves", { filter: "kind = 'sale' || kind = 'return'", expand: "document" }), list("products"),
   ]);
   const names = new Map(products.map((p) => [p.id, p.name]));
   main.innerHTML = `<h1>Продажи и прибыль</h1>

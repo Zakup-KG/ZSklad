@@ -63,3 +63,41 @@ onRecordUpdateRequest((e) => {
   if (!e.hasSuperuserAuth()) e.record.set("cost", e.record.original().getFloat("cost"));
   e.next();
 }, "products");
+
+// ---------- Касса ----------
+routerAdd("GET", "/api/sklad/shift", (e) => {
+  const kassa = require(`${__hooks}/kassa.js`);
+  const shift = kassa.openShift(e.app, e.auth);
+  return e.json(200, { shift: shift, totals: shift ? kassa.totals(e.app, shift) : null });
+}, $apis.requireAuth("users"));
+
+routerAdd("POST", "/api/sklad/shift/open", (e) => {
+  const kassa = require(`${__hooks}/kassa.js`);
+  const body = e.requestInfo().body;
+  e.app.runInTransaction((tx) => { kassa.open(tx, e.auth, body); });
+  return e.json(200, { ok: true });
+}, $apis.requireAuth("users"));
+
+routerAdd("POST", "/api/sklad/shift/close", (e) => {
+  const kassa = require(`${__hooks}/kassa.js`);
+  const body = e.requestInfo().body;
+  let shift;
+  e.app.runInTransaction((tx) => { shift = kassa.close(tx, e.auth, body); });
+  return e.json(200, shift);
+}, $apis.requireAuth("users"));
+
+routerAdd("POST", "/api/sklad/checks", (e) => {
+  const kassa = require(`${__hooks}/kassa.js`);
+  const body = e.requestInfo().body;
+  let id = "";
+  e.app.runInTransaction((tx) => { id = kassa.sell(tx, e.auth, body).id; });
+  return e.json(200, { id: id });
+}, $apis.requireAuth("users"));
+
+routerAdd("POST", "/api/sklad/checks/{id}/return", (e) => {
+  const kassa = require(`${__hooks}/kassa.js`);
+  const body = e.requestInfo().body;
+  let id = "";
+  e.app.runInTransaction((tx) => { id = kassa.giveBack(tx, e.auth, e.request.pathValue("id"), body).id; });
+  return e.json(200, { id: id });
+}, $apis.requireAuth("users"));

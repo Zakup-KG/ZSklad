@@ -79,5 +79,37 @@ check("сотрудник входит", staff.status === 200 && staff.data.reco
 const no = await api("POST", `/api/sklad/documents/${r1.data.id}/cancel`, {}, staff.data.token);
 check("сотрудник не отменяет проведение", no.status === 403, no);
 
+// ---------- касса ----------
+let uid = 0;
+const sell = (body) => api("POST", "/api/sklad/checks",
+  { uid: "c" + stamp + ++uid, date: "2026-01-11", lines: [{ product: p, qty: 2 }], ...body }, a.token);
+check("без смены чек не пробить", (await sell({})).status === 400);
+const opened = await api("POST", "/api/sklad/shift/open", { warehouse: wh.id, opening_cash: 500 }, a.token);
+check("смена открыта", opened.status === 200, opened);
+check("вторую смену не открыть", (await api("POST", "/api/sklad/shift/open", { warehouse: wh.id }, a.token)).status === 400);
+const before = (await stock())[wh.id];
+const c1 = await sell({ uid: "one" + stamp, pay_card: 80, received: 200, lines: [{ product: p, qty: 2, price: 1 }] });
+const c1again = await sell({ uid: "one" + stamp, pay_card: 80, received: 200 });
+const check1 = (await api("GET", `/api/collections/documents/records/${c1.data.id}`, null, a.token)).data;
+check("чек: цена из карточки, оплата смешанная",
+  check1.total === 180 && check1.pay_cash === 100 && check1.pay_card === 80 && check1.received === 200, check1);
+check("повторная отправка не создаёт второй чек", c1again.data.id === c1.data.id && (await stock())[wh.id] === before - 2);
+check("мало денег — отказ", (await sell({ received: 10 })).status === 400);
+check("сверх остатка — отказ", (await sell({ lines: [{ product: p, qty: 1000 }] })).status === 400);
+check("чек нельзя отменить", (await api("POST", `/api/sklad/documents/${c1.data.id}/cancel`, {}, a.token)).status === 400);
+const back = (qty, id = "r" + ++uid) => api("POST", `/api/sklad/checks/${c1.data.id}/return`,
+  { uid: id + stamp, date: "2026-01-11", method: "cash", lines: [{ product: p, qty }] }, a.token);
+const ret = await back(1);
+check("возврат 1 шт", ret.status === 200 && (await stock())[wh.id] === before - 1, ret);
+check("вернуть больше купленного нельзя", (await back(2)).status === 400);
+const foreignBack = await api("POST", `/api/sklad/checks/${c1.data.id}/return`,
+  { uid: "f" + stamp, date: "2026-01-11", lines: [{ product: p, qty: 1 }] }, b.token);
+check("чужой чек не вернуть", foreignBack.status === 400, foreignBack);
+const now = (await api("GET", "/api/sklad/shift", null, a.token)).data;
+check("итоги смены", now.totals.count === 1 && now.totals.expected_cash === 510 && now.totals.sale_card === 80, now);
+const closed = await api("POST", "/api/sklad/shift/close", { closing_cash: 500 }, a.token);
+check("смена закрыта, недостача 10", closed.status === 200 && closed.data.expected_cash - closed.data.closing_cash === 10, closed);
+check("после закрытия смены нет", (await api("GET", "/api/sklad/shift", null, a.token)).data.shift === null);
+
 console.log(failed ? `Ошибок: ${failed}` : "Всё в порядке");
 process.exit(failed ? 1 : 0);

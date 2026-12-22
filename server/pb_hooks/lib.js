@@ -155,7 +155,7 @@ function postDocument(app, orgId, id) {
       kind: type, qty: delta, price: line.getFloat("price"), seq: seq,
     });
     products[product] = true;
-    if (type === "receipt") move(from, qty);
+    if (type === "receipt" || type === "return") move(from, qty);
     else if (type === "sale" || type === "writeoff") move(from, -qty);
     else if (type === "transfer") { move(from, -qty); move(doc.getString("to_warehouse"), qty); }
     else {
@@ -175,6 +175,7 @@ function postDocument(app, orgId, id) {
 function cancelDocument(app, orgId, id) {
   const doc = own(app, "documents", id, orgId, "Документ не найден.");
   if (doc.getString("status") !== "posted") fail("Документ не проведён.");
+  if (doc.getString("shift")) fail("Чек отменить нельзя. Оформите возврат.");
   const products = {};
   all(app, "stock_moves", "document = {:id}", { id: doc.id }).forEach((move) => {
     products[move.getString("product")] = true;
@@ -187,4 +188,4 @@ function cancelDocument(app, orgId, id) {
   return doc;
 }
 
-module.exports = { fail, own, create, createUser, saveDocument, postDocument, cancelDocument };
+module.exports = { fail, own, create, all, round, createUser, saveDocument, postDocument, cancelDocument };
