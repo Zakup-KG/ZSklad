@@ -1,4 +1,5 @@
 import PocketBase from "./vendor/pocketbase.es.mjs";
+import * as excel from "./excel.js";
 
 const pb = new PocketBase(location.origin);
 pb.autoCancellation(false);
@@ -89,6 +90,7 @@ async function render() {
   const main = root.querySelector("main");
   try {
     if (page === "docs" && id) await docPage(main, id);
+    else if (page === "products" && id === "import") await importPage(main);
     else await pages[page][1](main);
   } catch (error) {
     if (error.status === 401) { pb.authStore.clear(); return render(); }
@@ -309,10 +311,11 @@ async function stockPage(main) {
 }
 
 // Страница справочника: форма сверху, список снизу, нажатие на строку открывает запись в форме.
-async function directory(main, { title, collection, sort, form, head, row, values, remove }) {
+async function directory(main, config) {
+  const { title, collection, sort, form, head, row, values, remove, toolbar = "" } = config;
   const items = await list(collection, { sort });
   const draw = (item) => {
-    main.innerHTML = `<h1>${title}</h1><form class="card">${form(item || {})}<div class="error"></div>
+    main.innerHTML = `<h1>${title}</h1>${toolbar}<form class="card">${form(item || {})}<div class="error"></div>
       <div class="row"><button>${item ? "Сохранить" : "Добавить"}</button>
       ${item ? '<button type="button" class="alt" id="new">Отмена</button>' : ""}
       ${item && remove ? '<button type="button" class="bad" id="del">Удалить</button>' : ""}</div></form>
@@ -321,12 +324,12 @@ async function directory(main, { title, collection, sort, form, head, row, value
       const data = { ...values(v), org: pb.authStore.record.org };
       if (item) await pb.collection(collection).update(item.id, data);
       else await pb.collection(collection).create(data);
-      await directory(main, { title, collection, sort, form, head, row, values, remove });
+      await directory(main, config);
     });
     main.querySelector("#new")?.addEventListener("click", () => draw());
     main.querySelector("#del")?.addEventListener("click", (e) => confirm("Удалить?") && run(e.target.form, async () => {
       await pb.collection(collection).delete(item.id);
-      await directory(main, { title, collection, sort, form, head, row, values, remove });
+      await directory(main, config);
     }));
     main.querySelectorAll("tr[data-id]").forEach((tr) => (tr.onclick = () => {
       draw(items.find((i) => i.id === tr.dataset.id));
@@ -336,9 +339,9 @@ async function directory(main, { title, collection, sort, form, head, row, value
   draw();
 }
 
-function productsPage(main) {
+async function productsPage(main) {
   const price = 'type="number" min="0" step="0.01"';
-  return directory(main, {
+  await directory(main, {
     title: "Товары", collection: "products", sort: "name",
     form: (p) => `${field("Название", "name", p.name, "required")}
       <div class="row">${field("Штрихкод", "barcode", p.barcode)}${field("Артикул", "sku", p.sku)}
@@ -351,7 +354,60 @@ function productsPage(main) {
     row: (p) => `<td>${esc(p.name)}${p.archived ? ' <span class="muted">(архив)</span>' : ""}</td>
       <td>${esc(p.barcode)}</td><td class="n">${money(p.buy_price)}</td><td class="n">${money(p.sale_price)}</td>`,
     values: (v) => ({ ...v, archived: v.archived === "on" }),
+    toolbar: '<div class="row"><a class="button" href="#products/import">Импорт из Excel</a></div>',
   });
+}
+
+async function importPage(main) {
+  const warehouses = await list("warehouses", { sort: "name" });
+  main.innerHTML = `<h1>Импорт товаров из Excel</h1>
+    <div class="card"><p>В файле нужна колонка «Название» или «Наименование». Остальные по желанию: Штрихкод, Артикул,
+      Единица, Цена закупки, Цена продажи, Минимальный остаток, Остаток. Пустые ячейки ничего не меняют.</p>
+      <div class="error"></div><button type="button" class="alt" id="template">Скачать шаблон с моими товарами</button></div>
+    <div class="card"><label>Файл Excel<input type="file" id="file" accept=".xlsx,.xls"></label>
+      <label>Остатки из файла оприходовать на склад<select id="wh">${options(warehouses, warehouses[0]?.id, "Не загружать остатки")}</select></label>
+      <div class="error"></div><div id="preview"></div></div>
+    <button type="button" class="alt" id="back">К товарам</button>`;
+  const file = main.querySelector("#file");
+  const warehouse = main.querySelector("#wh");
+  const preview = main.querySelector("#preview");
+  let version = 0; // ответ на прежний выбор файла или склада не должен заменить новый
+
+  const summary = (r, done) => `<p><b>${done ? "Готово. Добавлено" : "Будет добавлено"}: ${r.created},
+      ${done ? "обновлено" : "будет обновлено"}: ${r.updated}</b>${r.stocked ? `, остатки по ${r.stocked} товарам` : ""}</p>
+    ${r.noCost ? `<p class="low">У ${r.noCost} товаров с остатком нет цены закупки: себестоимость будет 0, прибыль завышена.</p>` : ""}
+    ${r.skippedStock ? `<p class="muted">У ${r.skippedStock} товаров уже есть движения на складе, их остаток не меняется. Для них сделайте инвентаризацию.</p>` : ""}
+    ${r.errors.length ? `<p class="low">Строки с ошибками (${r.errors.length}) ${done ? "не загружены" : "не загрузятся"}:</p>
+      <ul>${r.errors.slice(0, 50).map((x) => `<li>Строка ${x.line}: ${esc(x.message)}</li>`).join("")}</ul>` : ""}`;
+
+  const check = () => {
+    const mine = ++version;
+    preview.innerHTML = "";
+    if (!file.files[0]) return;
+    run(preview, async () => {
+      const { rows, found } = await excel.readFile(file.files[0]);
+      const body = { rows, warehouse: warehouse.value, date: today() };
+      const result = await pb.send("/api/sklad/import", { method: "POST", body: { ...body, dry: true } });
+      if (mine !== version) return;
+      preview.innerHTML = `<p class="muted">Найдены колонки: ${esc(found.join(", "))}</p>${summary(result)}
+        ${result.created + result.updated ? '<button type="button" id="apply">Загрузить</button>' : ""}`;
+      preview.querySelector("#apply")?.addEventListener("click", () => run(preview, async () => {
+        file.disabled = warehouse.disabled = true;
+        try {
+          const done = await pb.send("/api/sklad/import", { method: "POST", body });
+          preview.innerHTML = summary(done, true);
+          file.value = "";
+        } finally {
+          file.disabled = warehouse.disabled = false;
+        }
+      }));
+    });
+  };
+  file.onchange = check;
+  warehouse.onchange = check;
+  main.querySelector("#template").onclick = (e) => run(e.target.parentElement,
+    async () => excel.download(await list("products", { sort: "name", filter: "archived = false" })));
+  main.querySelector("#back").onclick = () => (location.hash = "products");
 }
 
 function partnersPage(main) {

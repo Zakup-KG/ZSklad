@@ -101,3 +101,12 @@ routerAdd("POST", "/api/sklad/checks/{id}/return", (e) => {
   e.app.runInTransaction((tx) => { id = kassa.giveBack(tx, e.auth, e.request.pathValue("id"), body).id; });
   return e.json(200, { id: id });
 }, $apis.requireAuth("users"));
+
+// Импорт товаров: dry = true только считает, что изменится. Всё или ничего.
+routerAdd("POST", "/api/sklad/import", (e) => {
+  const importer = require(`${__hooks}/import.js`);
+  const body = e.requestInfo().body;
+  let result;
+  e.app.runInTransaction((tx) => { result = importer.run(tx, e.auth, body); });
+  return e.json(200, result);
+}, $apis.requireAuth("users"));

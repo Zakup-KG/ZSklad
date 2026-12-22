@@ -1,0 +1,2 @@
+xlsx.full.min.js — SheetJS Community Edition 0.18.5, (C) 2013-present SheetJS, http://sheetjs.com
+Лицензия Apache License 2.0: https://www.apache.org/licenses/LICENSE-2.0

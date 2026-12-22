@@ -111,5 +111,36 @@ const closed = await api("POST", "/api/sklad/shift/close", { closing_cash: 500 }
 check("смена закрыта, недостача 10", closed.status === 200 && closed.data.expected_cash - closed.data.closing_cash === 10, closed);
 check("после закрытия смены нет", (await api("GET", "/api/sklad/shift", null, a.token)).data.shift === null);
 
+// ---------- импорт из Excel ----------
+const imp = (rows, more = {}, token = b.token) =>
+  api("POST", "/api/sklad/import", { rows, date: "2026-01-12", ...more }, token);
+const [bwh] = await list("warehouses", b.token);
+const file = [
+  { line: 2, name: "Сахар", barcode: "111", buy_price: "70,50", sale_price: "1 000", qty: "10" },
+  { line: 3, name: "Соль", qty: "5" },
+  { line: 4, name: "Мука", sale_price: "дорого" },
+  { line: 5, name: "Сахар другой", barcode: "111" },
+  { line: 6, barcode: "999" },
+];
+const dry = await imp(file, { warehouse: bwh.id, dry: true });
+check("предпросмотр считает и ничего не пишет",
+  dry.data.created === 2 && dry.data.errors.length === 3 && dry.data.noCost === 1 && (await list("products", b.token)).length === 0, dry);
+const done = await imp(file, { warehouse: bwh.id });
+const goods = Object.fromEntries((await list("products", b.token)).map((x) => [x.name, x]));
+check("импорт: товары и цены", done.status === 200 && goods["Сахар"]?.buy_price === 70.5 && goods["Сахар"]?.sale_price === 1000, done);
+check("импорт: остатки приходом", goods["Сахар"]?.cost === 70.5 && (await list("stock", b.token)).length === 2);
+const again = await imp([{ name: "Сахар", barcode: "111", sale_price: "80", qty: "10" }, { name: "  соль ", unit: "кг" }],
+  { warehouse: bwh.id });
+const after = Object.fromEntries((await list("products", b.token)).map((x) => [x.name, x]));
+const rows = await list("stock", b.token);
+check("повторный импорт обновляет и не удваивает остаток", again.data.updated === 2 && again.data.created === 0 &&
+  again.data.skippedStock === 1 && rows.find((r) => r.product === goods["Сахар"].id).qty === 10, again);
+check("пустые ячейки не затирают", after["Сахар"]?.buy_price === 70.5 && after["Сахар"]?.sale_price === 80, after);
+check("чужой склад в импорте не принимается", (await imp([{ name: "X" }], { warehouse: wh.id })).status === 400);
+const many = Array.from({ length: 3000 }, (_, i) => ({ name: "Товар " + i, barcode: "8" + i, buy_price: "10", qty: "1" }));
+const started = Date.now();
+const big = await imp(many, { warehouse: bwh.id });
+check(`3000 строк за ${Math.round((Date.now() - started) / 1000)} с`, big.data.created === 3000 && big.data.stocked === 3000, big);
+
 console.log(failed ? `Ошибок: ${failed}` : "Всё в порядке");
 process.exit(failed ? 1 : 0);
