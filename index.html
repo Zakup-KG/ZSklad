@@ -4,47 +4,46 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>ZSklad — склад и касса</title>
+<link rel="icon" href="server/pb_public/icon.svg">
+<link rel="stylesheet" href="server/pb_public/fonts.css">
 <style>
-  body{font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif;background:#f3f5f4;color:#17211e;margin:0;padding:32px 16px;line-height:1.5}
-  main{max-width:560px;margin:0 auto}
-  h1{font-size:28px;margin:0 0 4px}h2{font-size:18px;margin:28px 0 8px}
-  p{color:#5a6964;margin:0 0 20px}
-  .card{display:block;background:#fff;border-radius:14px;padding:18px 20px;margin-bottom:12px}
-  a.card{text-decoration:none;color:inherit;border:2px solid #0f6b56}
-  a.card b{display:block;font-size:18px}
-  ul{margin:0;padding-left:20px}li{margin-bottom:6px}
+  body{font-family:Onest,system-ui,-apple-system,Segoe UI,Roboto,sans-serif;background:#f3f5f4;color:#17211e;margin:0;padding:32px 16px;line-height:1.5}
+  main{max-width:620px;margin:0 auto}
+  h1{font-size:30px;margin:0 0 4px}h2{font-size:18px;margin:28px 0 8px}
+  p{color:#5a6964;margin:0 0 20px}a{color:#0f6b56}
+  .card{background:#fff;border-radius:14px;padding:18px 20px;margin-bottom:12px}
+  .go{display:block;padding:18px 20px;border-radius:14px;background:#0f6b56;color:#fff;text-decoration:none}
+  .go b{display:block;font-size:20px}.go:hover{background:#0c5846}
+  ul,ol{margin:0;padding-left:22px}li{margin-bottom:8px}
 </style>
 </head>
 <body>
 <main>
   <h1>ZSklad</h1>
-  <p>Склад и касса для магазинов. Вместе с Zakup.KG получается полный круг: заказали товар, приняли на склад, продали.</p>
-  <a class="card" href="mockups/mvp.html"><b>Открыть макет →</b>Нажимается, данные выдуманные, ничего не сохраняется. Раздела «Закуп» в макете нет, он уже в самой программе.</a>
+  <p>Склад и касса для магазинов. Работает сам по себе, а вместе с Zakup.KG получается полный круг: заказали товар, приняли на склад, продали.</p>
+  <a class="go" href="demo/"><b>Открыть демо →</b>Без установки и регистрации, на компьютере или телефоне. Магазин выдуманный, испортить ничего нельзя.</a>
 
-  <h2>Что входит в MVP</h2>
-  <div class="card"><ul>
-    <li><b>Сканер штрихкодов</b> (USB или Bluetooth): отсканировал — товар в чеке. Незнакомый код — сразу новый товар.</li>
-    <li><b>Автосписание:</b> пробили чек — проданное само списалось со склада. Возврат — вернулось.</li>
-    <li><b>Главная:</b> выручка, прибыль, долги, что заканчивается.</li>
-    <li><b>Касса:</b> смена, чек, наличные, карта / QR, в долг, возврат, внесение и изъятие денег.</li>
-    <li><b>Закуп из Zakup.KG:</b> доставленный заказ принимается на склад в пару нажатий, а то, что заканчивается, заказывается у поставщиков.</li>
-    <li><b>Товары:</b> штрихкод, категория, цены, остатки, загрузка из Excel.</li>
-    <li><b>Документы:</b> приход, продажа, списание, перемещение, инвентаризация.</li>
-    <li><b>Долги:</b> покупателей и поставщикам, оплата частями.</li>
-    <li><b>Отчёты:</b> продажи и прибыль по товарам.</li>
-    <li><b>Сотрудники:</b> добавление, пароли, блокировка.</li>
-  </ul></div>
+  <h2>Что проверить</h2>
+  <div class="card"><ol>
+    <li><b>Касса.</b> Нажмите сверху «Скан товара» несколько раз и пробейте чек. Есть USB или Bluetooth сканер — сканируйте им.</li>
+    <li><b>Новый товар.</b> «Скан нового кода» → «Новый товар» → цена и количество.</li>
+    <li><b>Продажа в долг</b> и возврат по чеку.</li>
+    <li><b>Приёмка.</b> «Закуп» → «Принять»: коробки пересчитаются в штуки.</li>
+    <li><b>Заказ поставщику.</b> «Закуп» → «Заказать, что заканчивается». В демо заказ приедет через полминуты: снова откройте «Закуп».</li>
+    <li><b>Свой Excel.</b> «Товары» → «Импорт из Excel». Файл не покидает ваш браузер.</li>
+    <li><b>Продавец.</b> Сверху выберите «Продавец Назира»: видно, чего он не может.</li>
+    <li><b>Телефон.</b> Откройте эту же страницу на телефоне.</li>
+  </ol></div>
 
-  <h2>Не входит в MVP</h2>
+  <h2>Чего пока нет</h2>
   <div class="card"><ul>
-    <li>Фискальные чеки (ККМ и налоговая).</li>
-    <li>Сканирование камерой телефона.</li>
-    <li>Весы с этикетками — обсудить.</li>
-    <li>Скидки.</li>
-    <li>Восстановление пароля по SMS.</li>
-    <li>Отдельное приложение для телефона.</li>
-    <li>Кыргызский язык.</li>
+    <li>Фискальных чеков (ККМ и налоговая).</li>
+    <li>Скидок и весов с этикетками.</li>
+    <li>Сканирования камерой телефона.</li>
+    <li>Восстановления пароля по SMS.</li>
+    <li>Кыргызского языка.</li>
   </ul></div>
+  <p><a href="mockups/mvp.html">Первый макет</a> · <a href="https://github.com/Zakup-KG/ZSklad">Код на GitHub</a></p>
 </main>
 </body>
 </html>

@@ -294,17 +294,19 @@ const debtRows = (await api("GET", "/api/sklad/debts", null, a.token)).data;
 check("сводка долгов сходится с документами", debtRows.find((r) => r.id === vendor)?.left === (await owed(vendor)), debtRows);
 check("чужие долги не видны", !(await api("GET", "/api/sklad/debts", null, b.token)).data.some((r) => r.id === vendor));
 
-// ---------- защита ----------
-const from = (ip, path, options = {}) => fetch(URL_ + path, { ...options, headers: { "X-Forwarded-For": ip, "Content-Type": "application/json", ...options.headers } });
-const ip = "203.0.113." + (Number(stamp) % 250);
-const tries = [];
-for (let i = 0; i < 12; i++) tries.push((await from(ip, "/api/collections/users/auth-with-password",
-  { method: "POST", body: JSON.stringify({ identity: staffPhone, password: "wrong" + i }) })).status);
-check("подбор пароля из интернета ограничен", tries.slice(0, 10).every((x) => x === 400) && tries[11] === 429, tries);
-check("панель PocketBase закрыта из интернета",
-  (await from(ip, "/_/", { headers: { "Tailscale-Funnel-Request": "?1" } })).status === 404);
-const page = await fetch(URL_ + "/");
-check("браузер всегда проверяет новую версию сайта", page.headers.get("cache-control") === "no-cache", page.headers.get("cache-control"));
+// ---------- защита (в демо без сервера её нет) ----------
+if (!process.env.DEMO) {
+  const from = (ip, path, options = {}) => fetch(URL_ + path, { ...options, headers: { "X-Forwarded-For": ip, "Content-Type": "application/json", ...options.headers } });
+  const ip = "203.0.113." + (Number(stamp) % 250);
+  const tries = [];
+  for (let i = 0; i < 12; i++) tries.push((await from(ip, "/api/collections/users/auth-with-password",
+    { method: "POST", body: JSON.stringify({ identity: staffPhone, password: "wrong" + i }) })).status);
+  check("подбор пароля из интернета ограничен", tries.slice(0, 10).every((x) => x === 400) && tries[11] === 429, tries);
+  check("панель PocketBase закрыта из интернета",
+    (await from(ip, "/_/", { headers: { "Tailscale-Funnel-Request": "?1" } })).status === 404);
+  const page = await fetch(URL_ + "/");
+  check("браузер всегда проверяет новую версию сайта", page.headers.get("cache-control") === "no-cache", page.headers.get("cache-control"));
+}
 
 console.log(failed ? `Ошибок: ${failed}` : "Всё в порядке");
 process.exit(failed ? 1 : 0);

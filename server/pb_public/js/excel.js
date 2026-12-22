@@ -8,7 +8,7 @@ let library;
 function load() {
   library ||= new Promise((resolve, reject) => {
     const script = document.createElement("script");
-    script.src = "vendor/xlsx.full.min.js";
+    script.src = new URL("../vendor/xlsx.full.min.js", import.meta.url).href;
     script.onload = () => resolve(window.XLSX);
     script.onerror = () => { library = null; reject(new Error("Не удалось загрузить модуль Excel.")); };
     document.head.append(script);
