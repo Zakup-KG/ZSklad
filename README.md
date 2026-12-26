@@ -1,8 +1,14 @@
+<p align="center">
+  <img src="assets/banner.svg" alt="ZSklad: склад и касса для магазинов. Сканер считывает коробку на полке, рядом чек." width="100%">
+</p>
+
 # ZSklad
 
 Склад и касса для магазинов. Работает вместе с [Zakup.KG](https://github.com/Zakup-KG/Zakup.KG): там магазин закупает
 товар у поставщиков, здесь принимает его на склад и продаёт. Как устроена связка и что дальше —
 [docs/ECOSYSTEM.md](docs/ECOSYSTEM.md).
+
+**[Открыть демо](https://zakup-kg.github.io/ZSklad/demo/)** — без установки и регистрации, прямо в браузере.
 
 Сервер — [PocketBase](https://pocketbase.io) 0.43.1, интерфейс — обычный HTML и JavaScript без сборки, работает на
 компьютере и телефоне.
@@ -68,3 +74,4 @@
 | `server/tests/` | проверки; как запускать — в `.github/workflows/server.yml` |
 | `demo/` | демо без сервера для GitHub Pages |
 | `index.html`, `mockups/` | страница GitHub Pages и первый макет |
+| `assets/` | баннер для этого README |
